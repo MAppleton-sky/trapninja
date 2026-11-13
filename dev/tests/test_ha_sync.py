@@ -56,6 +56,70 @@ class TestLocalOnlyConfigs:
         assert "cache_config.json" in LOCAL_ONLY_CONFIGS
 
 
+class TestConfigSyncPlaintextTransport:
+    """Plaintext config sync retains authentication and replay checking."""
+
+    @pytest.mark.parametrize("push", [True, False])
+    def test_plaintext_sync_authenticates_requests_and_responses(self, tmp_path, push):
+        """Both pull and push use signed framed messages without TLS certificates."""
+        from trapninja.ha.sync.manager import ConfigSyncManager, ConfigBundle
+        from trapninja.ha.transport import (
+            decode_authenticated_json, encode_authenticated_json,
+        )
+        from fixtures.secrets import new_test_secret
+
+        secret = new_test_secret()
+        manager = ConfigSyncManager(str(tmp_path), "local", "peer", 60006)
+        manager.configure_transport(None, secret, tls_enabled=False)
+        manager._is_primary = push
+        response = {
+            "sender": "peer", "sequence": 1, "success": True,
+            "type": "config_response",
+            "bundle": ConfigBundle(configs={"blocked_ips.json": []}).to_dict(),
+        }
+        encoded = encode_authenticated_json(response, secret)
+        with patch("trapninja.ha.sync.manager.socket.socket") as socket_factory, \
+                patch("trapninja.ha.sync.manager.send_frame") as send, \
+                patch("trapninja.ha.sync.manager.receive_frame", return_value=encoded):
+            operation = manager.push_configs if push else manager.pull_configs
+            assert operation() is True
+            outgoing = decode_authenticated_json(send.call_args.args[1], secret)
+            assert outgoing["type"] == ("config_push" if push else "config_request")
+            assert operation() is False  # Same authenticated sequence cannot be reused.
+            assert socket_factory.return_value.close.call_count == 2
+
+    def test_plaintext_sync_rejects_forged_response(self, tmp_path):
+        """A response signed with a different key must not change local config."""
+        from trapninja.ha.sync.manager import ConfigSyncManager
+        from trapninja.ha.transport import encode_authenticated_json
+        from fixtures.secrets import new_test_secret
+
+        manager = ConfigSyncManager(str(tmp_path), "local", "peer", 60006)
+        manager.configure_transport(None, new_test_secret(), tls_enabled=False)
+        response = encode_authenticated_json(
+            {"sender": "peer", "sequence": 1, "type": "config_response"},
+            new_test_secret(),
+        )
+        with patch("trapninja.ha.sync.manager.socket.socket"), \
+                patch("trapninja.ha.sync.manager.send_frame"), \
+                patch("trapninja.ha.sync.manager.receive_frame", return_value=response), \
+                patch.object(manager, "_apply_bundle") as apply:
+            assert manager.pull_configs() is False
+        apply.assert_not_called()
+
+    def test_tls_sync_does_not_fall_back_without_context(self, tmp_path):
+        """Absent TLS initialization must not cause a plaintext connection."""
+        from trapninja.ha.sync.manager import ConfigSyncManager
+        from fixtures.secrets import new_test_secret
+
+        manager = ConfigSyncManager(str(tmp_path), "local", "peer", 60006)
+        manager.configure_transport(None, new_test_secret())
+        with patch("trapninja.ha.sync.manager.socket.socket") as socket_factory:
+            with pytest.raises(RuntimeError, match="authenticated TLS transport"):
+                manager._connect_peer()
+        socket_factory.assert_not_called()
+
+
 class TestConfigBundleCreation:
     """Tests for ConfigBundle creation."""
 
@@ -91,7 +155,7 @@ class TestConfigBundleCreation:
         bundle = ConfigBundle(configs=configs)
         
         assert bundle.checksum != ""
-        assert len(bundle.checksum) == 32  # MD5 hex length
+        assert len(bundle.checksum) == 64  # SHA-256 hex length
 
 
 class TestConfigBundleSerialization:
@@ -238,7 +302,7 @@ class TestConfigSyncManagerChecksum:
         checksum = manager.get_local_checksum()
         
         assert isinstance(checksum, str)
-        assert len(checksum) == 32
+        assert len(checksum) == 64
 
     def test_checksum_changes_with_files(self, tmp_path):
         """Test checksum changes when files change."""
@@ -411,6 +475,29 @@ class TestConfigSyncManagerApplyBundle:
         assert not (tmp_path / "ha_config.json").exists()
         # destinations.json should be created
         assert (tmp_path / "destinations.json").exists()
+
+    def test_apply_bundle_refuses_path_traversal(self, tmp_path):
+        """A peer cannot write files outside the shared-config allowlist."""
+        from trapninja.ha.sync.manager import ConfigSyncManager, ConfigBundle
+
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        outside_file = tmp_path / "escaped.json"
+        manager = ConfigSyncManager(
+            config_dir=str(config_dir),
+            instance_id="test",
+            peer_host="localhost",
+            peer_port=60006,
+        )
+        bundle = ConfigBundle(
+            configs={"../escaped.json": {"unexpected": True}},
+            source_instance="primary",
+        )
+
+        result = manager._apply_bundle(bundle)
+
+        assert result is False
+        assert not outside_file.exists()
 
     def test_apply_bundle_calls_callback(self, tmp_path):
         """Test _apply_bundle calls on_config_changed callback."""

@@ -171,7 +171,7 @@ This ensures the new PRIMARY's configuration becomes authoritative.
 
 Each config file has version metadata:
 
-- **Checksum**: MD5 hash of config content
+- **Checksum**: SHA-256 hash of config content (drift detection only, not authentication)
 - **Modification time**: File mtime
 - **Size**: File size in bytes
 
@@ -201,7 +201,12 @@ trapninja sync now --force
 
 ## Integration with HA
 
-Config sync uses the existing HA TCP socket communication:
+Config sync uses the authenticated HA TCP transport (HMAC-SHA-256, sequence
+validation, and length-prefixed messages). TLS 1.3 mutual authentication is
+enabled by default. The HA `tls_enabled` setting also controls config sync:
+explicitly disabling TLS leaves config-sync contents unencrypted but retains
+authentication and replay checks. Both peers must be configured and upgraded together; see
+[HA configuration](./HA.md#authenticated-ha-channel).
 
 ```
 ┌─────────────┐                      ┌─────────────┐

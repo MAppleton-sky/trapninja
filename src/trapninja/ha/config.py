@@ -33,7 +33,11 @@ class HAConfig:
         heartbeat_timeout: Seconds before peer is considered dead
         failover_delay: Seconds to wait before completing failover
         priority: Priority for tie-breaking (higher wins)
-        shared_secret: Shared secret for authentication (future)
+        shared_secret: Shared key for HA message authentication
+        tls_enabled: Require TLS encryption for HA communication (default True)
+        tls_cert_file: Local TLS certificate chain for mutual authentication
+        tls_key_file: Local TLS private key for mutual authentication
+        tls_ca_file: CA bundle used to verify peer certificates
         split_brain_detection: Enable split-brain detection
         max_retries: Maximum connection retry attempts
         retry_delay: Seconds between retries
@@ -51,6 +55,10 @@ class HAConfig:
     failover_delay: float = 2.0
     priority: int = 100
     shared_secret: str = ""
+    tls_enabled: bool = True
+    tls_cert_file: str = ""
+    tls_key_file: str = ""
+    tls_ca_file: str = ""
     split_brain_detection: bool = True
     max_retries: int = 3
     retry_delay: float = 0.5
@@ -63,6 +71,9 @@ class HAConfig:
     
     def _validate(self):
         """Validate configuration values."""
+        if type(self.tls_enabled) is not bool:
+            raise ValueError("HA tls_enabled must be a JSON boolean (true or false)")
+
         # Validate mode
         if self.mode not in ('primary', 'secondary'):
             raise ValueError(f"Invalid mode '{self.mode}', must be 'primary' or 'secondary'")
@@ -87,6 +98,27 @@ class HAConfig:
         # Validate priority
         if not (0 <= self.priority <= 255):
             raise ValueError(f"Invalid priority {self.priority}, must be 0-255")
+
+    def validate_transport_security(self) -> None:
+        """Validate the mandatory authenticated transport settings before HA starts."""
+        if not self.enabled:
+            return
+
+        if len(self.shared_secret.encode("utf-8")) < 32:
+            raise ValueError(
+                "HA shared_secret must contain at least 32 UTF-8 bytes; "
+                "provision a random secret on both peers"
+            )
+
+        if not self.tls_enabled:
+            return
+
+        for field_name in ("tls_cert_file", "tls_key_file", "tls_ca_file"):
+            if not getattr(self, field_name):
+                raise ValueError(
+                    f"HA {field_name} is required when HA is enabled; "
+                    "configure mutual TLS certificate paths"
+                )
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
@@ -137,14 +169,11 @@ def load_ha_config(config_path: Optional[str] = None) -> HAConfig:
             logger.info(f"HA config file not found at {config_path}, using defaults")
             return HAConfig()
     except json.JSONDecodeError as e:
-        logger.error(f"Invalid JSON in HA configuration: {e}")
-        return HAConfig()
-    except ValueError as e:
-        logger.error(f"Invalid HA configuration values: {e}")
-        return HAConfig()
-    except Exception as e:
-        logger.error(f"Error loading HA configuration: {e}")
-        return HAConfig()
+        raise ValueError(f"Invalid JSON in HA configuration {config_path}: {e}") from e
+    except ValueError:
+        raise
+    except OSError as e:
+        raise OSError(f"Cannot read HA configuration {config_path}: {e}") from e
 
 
 def save_ha_config(config: HAConfig, config_path: Optional[str] = None) -> bool:

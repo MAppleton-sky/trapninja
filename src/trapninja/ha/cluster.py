@@ -20,6 +20,14 @@ from typing import Optional, Dict, Any, Callable
 from .state import HAState, HAStateManager
 from .messages import HAMessage, HAMessageType, MessageFactory
 from .config import HAConfig
+from .transport import (
+    SequenceWindow,
+    create_tls_contexts,
+    decode_authenticated_json,
+    encode_authenticated_json,
+    receive_frame,
+    send_frame,
+)
 
 logger = logging.getLogger("trapninja")
 
@@ -82,10 +90,20 @@ class HACluster:
         self.last_trap_time: Optional[float] = None
         
         # Message factory
-        self.msg_factory = MessageFactory(self.instance_id, config.priority)
+        self.msg_factory = MessageFactory(
+            self.instance_id,
+            config.priority,
+            config.shared_secret,
+        )
         
         # Network
         self.listen_socket: Optional[socket.socket] = None
+        self.server_tls_context = None
+        self.client_tls_context = None
+        self._peer_message_sequences = SequenceWindow()
+        self._peer_json_sequences = SequenceWindow()
+        self._json_sequence = 0
+        self._json_sequence_lock = threading.Lock()
         
         # Threading
         self.stop_event = threading.Event()
@@ -118,7 +136,8 @@ class HACluster:
                     instance_id=self.instance_id,
                     peer_host=config.peer_host,
                     peer_port=config.peer_port,
-                    on_config_changed=on_config_changed
+                    on_config_changed=on_config_changed,
+                    shared_secret=config.shared_secret,
                 )
                 logger.info("ConfigSyncManager created successfully")
             except Exception as e:
@@ -158,6 +177,26 @@ class HACluster:
         logger.info("Starting HA cluster...")
         
         try:
+            self.config.validate_transport_security()
+            if self.config.tls_enabled:
+                (
+                    self.server_tls_context,
+                    self.client_tls_context,
+                ) = create_tls_contexts(self.config)
+            else:
+                self.server_tls_context = None
+                self.client_tls_context = None
+                logger.warning(
+                    "HA TLS is disabled: HA and config-sync traffic is unencrypted. "
+                    "Use an isolated management network; HMAC and replay protection remain required."
+                )
+            if self.config_sync:
+                self.config_sync.configure_transport(
+                    self.client_tls_context,
+                    self.config.shared_secret,
+                    tls_enabled=self.config.tls_enabled,
+                )
+
             # Start listener first
             if not self._start_listener():
                 return False
@@ -412,20 +451,37 @@ class HACluster:
             logger.debug(f"Peer discovery attempt {attempt + 1}/{self.config.max_retries}")
             
             try:
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(timeout)
+                raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                raw_sock.settimeout(timeout)
+                sock = None
                 
                 try:
-                    sock.connect((self.config.peer_host, self.config.peer_port))
+                    raw_sock.connect((self.config.peer_host, self.config.peer_port))
+                    if self.config.tls_enabled:
+                        sock = self.client_tls_context.wrap_socket(
+                            raw_sock,
+                            server_hostname=self.config.peer_host,
+                        )
+                    else:
+                        sock = raw_sock
                     
                     # Send status request
                     msg = self.msg_factory.status_request(self.current_state)
-                    sock.send(msg.to_bytes())
+                    send_frame(sock, msg.to_bytes())
                     
                     # Wait for response
-                    response = sock.recv(4096)
+                    response = receive_frame(sock)
                     if response:
                         resp_msg = HAMessage.from_bytes(response)
+                        if (
+                            not resp_msg.verify(self.config.shared_secret)
+                            or not self._peer_message_sequences.accept(
+                                resp_msg.sender_id,
+                                resp_msg.sequence,
+                            )
+                        ):
+                            logger.warning("Rejected unauthenticated or replayed HA discovery response")
+                            return False
                         self._update_peer_info(resp_msg)
                         logger.info(f"Peer discovery successful")
                         return True
@@ -435,7 +491,10 @@ class HACluster:
                 except socket.error as e:
                     logger.debug(f"Peer discovery socket error: {e}")
                 finally:
-                    sock.close()
+                    if sock is not None:
+                        sock.close()
+                    else:
+                        raw_sock.close()
                     
             except Exception as e:
                 logger.debug(f"Peer discovery error: {e}")
@@ -492,8 +551,14 @@ class HACluster:
     def _handle_connection(self, conn: socket.socket, addr: tuple):
         """Handle incoming peer connection."""
         try:
+            if self.config.tls_enabled and self.server_tls_context is None:
+                logger.error("HA connection rejected because TLS is not initialized")
+                return
+
             conn.settimeout(5.0)
-            data = conn.recv(65536)  # Larger buffer for config sync
+            if self.config.tls_enabled:
+                conn = self.server_tls_context.wrap_socket(conn, server_side=True)
+            data = receive_frame(conn)
             if not data:
                 return
             
@@ -504,14 +569,37 @@ class HACluster:
                 
                 # Handle config sync messages
                 if msg_type == 'config_request':
+                    json_data = decode_authenticated_json(
+                        data,
+                        self.config.shared_secret,
+                    )
+                    if not self._peer_json_sequences.accept(
+                        json_data.get('sender'),
+                        json_data.get('sequence'),
+                    ):
+                        logger.warning(f"Rejected replayed HA config request from {addr}")
+                        return
                     self._handle_config_request_json(conn, json_data, addr)
                     return
                 elif msg_type == 'config_push':
+                    json_data = decode_authenticated_json(
+                        data,
+                        self.config.shared_secret,
+                    )
+                    if not self._peer_json_sequences.accept(
+                        json_data.get('sender'),
+                        json_data.get('sequence'),
+                    ):
+                        logger.warning(f"Rejected replayed HA config push from {addr}")
+                        return
                     self._handle_config_push_json(conn, json_data, addr)
                     return
             except (json.JSONDecodeError, UnicodeDecodeError):
                 # Not a JSON message, try as HAMessage
                 pass
+            except ValueError as e:
+                logger.warning(f"Rejected unauthenticated HA JSON message from {addr}: {e}")
+                return
             
             # Parse as HAMessage
             try:
@@ -520,17 +608,17 @@ class HACluster:
                 logger.warning(f"Invalid HA message from {addr}: {e}")
                 return
             
-            if not message.verify():
+            if not message.verify(self.config.shared_secret):
                 logger.warning(
-                    f"HA message checksum failed from {addr} - "
-                    f"possible version mismatch between HA nodes. "
-                    f"Received: type={message.msg_type.value}, "
-                    f"sender={message.sender_id[:8]}..."
+                    f"HA message authentication failed from {addr}"
                 )
-                logger.debug(
-                    f"Checksum details - received: {message.checksum}, "
-                    f"calculated: {message.calculate_checksum()}"
-                )
+                return
+
+            if not self._peer_message_sequences.accept(
+                message.sender_id,
+                message.sequence,
+            ):
+                logger.warning(f"Rejected replayed HA message from {addr}")
                 return
             
             self._process_message(message, addr)
@@ -538,13 +626,13 @@ class HACluster:
             # Send response if needed
             if message.msg_type == HAMessageType.HEARTBEAT:
                 ack = self.msg_factory.heartbeat_ack(self.current_state)
-                conn.send(ack.to_bytes())
+                send_frame(conn, ack.to_bytes())
             elif message.msg_type == HAMessageType.STATUS_REQUEST:
                 resp = self.msg_factory.status_response(
                     self.current_state,
                     self.get_status()
                 )
-                conn.send(resp.to_bytes())
+                send_frame(conn, resp.to_bytes())
                 
         except Exception as e:
             logger.error(f"Error handling connection from {addr}: {e}")
@@ -559,13 +647,13 @@ class HACluster:
         if not self.config_sync:
             logger.warning("Config request received but config sync not available")
             response = {'type': 'error', 'error': 'Config sync not available'}
-            conn.send(json.dumps(response).encode('utf-8'))
+            self._send_json_response(conn, response)
             return
         
         if self.current_state != HAState.PRIMARY:
             logger.warning(f"Config request received but we are {self.current_state.name}, not PRIMARY")
             response = {'type': 'error', 'error': f'Not PRIMARY (currently {self.current_state.name})'}
-            conn.send(json.dumps(response).encode('utf-8'))
+            self._send_json_response(conn, response)
             return
         
         # Get config bundle and send response
@@ -575,11 +663,11 @@ class HACluster:
                 'type': 'config_response',
                 'bundle': bundle.to_dict(),
             }
-            conn.send(json.dumps(response).encode('utf-8'))
+            self._send_json_response(conn, response)
             logger.info(f"Sent config bundle to {sender}...")
         else:
             response = {'type': 'error', 'error': 'Failed to create bundle'}
-            conn.send(json.dumps(response).encode('utf-8'))
+            self._send_json_response(conn, response)
     
     def _handle_config_push_json(self, conn: socket.socket, data: dict, addr: tuple):
         """Handle JSON config push from peer."""
@@ -589,13 +677,13 @@ class HACluster:
         if not self.config_sync:
             logger.warning("Config push received but config sync not available")
             response = {'success': False, 'error': 'Config sync not available'}
-            conn.send(json.dumps(response).encode('utf-8'))
+            self._send_json_response(conn, response)
             return
         
         if self.current_state == HAState.PRIMARY:
             logger.warning("Config push received but we are PRIMARY - rejecting")
             response = {'success': False, 'error': 'Cannot push to PRIMARY'}
-            conn.send(json.dumps(response).encode('utf-8'))
+            self._send_json_response(conn, response)
             return
         
         # Apply the bundle
@@ -605,12 +693,29 @@ class HACluster:
             bundle = ConfigBundle.from_dict(bundle_data)
             success, msg = self.config_sync.handle_config_push(bundle.to_bytes())
             response = {'success': success, 'message': msg}
-            conn.send(json.dumps(response).encode('utf-8'))
+            self._send_json_response(conn, response)
             logger.info(f"Config push result: success={success}, {msg}")
         except Exception as e:
             logger.error(f"Failed to handle config push: {e}")
             response = {'success': False, 'error': str(e)}
-            conn.send(json.dumps(response).encode('utf-8'))
+            self._send_json_response(conn, response)
+
+    def _send_json_response(self, conn: socket.socket, payload: Dict[str, Any]) -> None:
+        """Send a sequence-numbered, authenticated config-sync response."""
+        with self._json_sequence_lock:
+            self._json_sequence += 1
+            sequence = self._json_sequence
+
+        message = {
+            **payload,
+            'sender': self.instance_id,
+            'sequence': sequence,
+            'timestamp': time.time(),
+        }
+        send_frame(
+            conn,
+            encode_authenticated_json(message, self.config.shared_secret),
+        )
     
     def _start_heartbeat(self):
         """Start heartbeat thread."""
@@ -649,31 +754,55 @@ class HACluster:
     
     def _send_message(self, msg_type: HAMessageType):
         """Send message to peer."""
+        if not self.config.enabled:
+            return
         msg = self.msg_factory.create(msg_type, self.current_state, self.last_trap_time)
         self._send_message_to_peer(msg)
     
     def _send_message_to_peer(self, message: HAMessage):
         """Send message to peer via socket."""
+        raw_sock = None
+        sock = None
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(2.0)
+            raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            raw_sock.settimeout(2.0)
             
-            sock.connect((self.config.peer_host, self.config.peer_port))
-            sock.send(message.to_bytes())
+            raw_sock.connect((self.config.peer_host, self.config.peer_port))
+            if self.config.tls_enabled:
+                sock = self.client_tls_context.wrap_socket(
+                    raw_sock,
+                    server_hostname=self.config.peer_host,
+                )
+            else:
+                sock = raw_sock
+            send_frame(sock, message.to_bytes())
             
             if message.msg_type.requires_response:
-                response = sock.recv(1024)
+                response = receive_frame(sock)
                 if response:
                     try:
                         resp_msg = HAMessage.from_bytes(response)
-                        logger.debug(f"Received response: {resp_msg.msg_type.value}")
-                    except Exception:
-                        pass
-            
-            sock.close()
+                    except Exception as e:
+                        logger.warning(f"Invalid HA response from peer: {e}")
+                        return
+                    if (
+                        not resp_msg.verify(self.config.shared_secret)
+                        or not self._peer_message_sequences.accept(
+                            resp_msg.sender_id,
+                            resp_msg.sequence,
+                        )
+                    ):
+                        logger.warning("Rejected unauthenticated or replayed HA response")
+                        return
+                    logger.debug(f"Received response: {resp_msg.msg_type.value}")
             
         except Exception as e:
             logger.debug(f"Failed to send HA message: {e}")
+        finally:
+            if sock is not None:
+                sock.close()
+            elif raw_sock is not None:
+                raw_sock.close()
     
     def _process_message(self, message: HAMessage, addr: tuple):
         """Process message from peer."""

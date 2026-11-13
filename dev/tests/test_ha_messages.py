@@ -11,6 +11,15 @@ import time
 import json
 import pytest
 from unittest.mock import patch, MagicMock
+from fixtures.secrets import new_test_secret
+
+
+def _new_message_factory(instance_id, priority):
+    """Create a message factory with a disposable authentication key."""
+    from trapninja.ha.messages import MessageFactory
+
+    secret = new_test_secret()
+    return MessageFactory(instance_id, priority, secret), secret
 
 
 class TestHAMessageTypeEnum:
@@ -299,10 +308,10 @@ class TestHAMessageChecksum:
             uptime=100.0
         )
         
-        checksum = msg.calculate_checksum()
+        checksum = msg.calculate_checksum(new_test_secret())
         
         assert isinstance(checksum, str)
-        assert len(checksum) == 32  # MD5 hex length
+        assert len(checksum) == 64  # HMAC-SHA-256 hex length
 
     def test_sign_sets_checksum(self):
         """Test sign() sets checksum."""
@@ -321,7 +330,7 @@ class TestHAMessageChecksum:
         
         assert msg.checksum is None
         
-        msg.sign()
+        msg.sign(new_test_secret())
         
         assert msg.checksum is not None
 
@@ -340,7 +349,7 @@ class TestHAMessageChecksum:
             uptime=100.0
         )
         
-        result = msg.sign()
+        result = msg.sign(new_test_secret())
         
         assert result is msg
 
@@ -359,9 +368,10 @@ class TestHAMessageChecksum:
             uptime=100.0
         )
         
-        msg.sign()
+        shared_secret = new_test_secret()
+        msg.sign(shared_secret)
         
-        assert msg.verify() is True
+        assert msg.verify(shared_secret) is True
 
     def test_verify_invalid_checksum(self):
         """Test verify() returns False for invalid checksum."""
@@ -379,7 +389,26 @@ class TestHAMessageChecksum:
             checksum="invalid_checksum"
         )
         
-        assert msg.verify() is False
+        assert msg.verify(new_test_secret()) is False
+
+    def test_verify_rejects_wrong_shared_secret(self):
+        """A message HMAC cannot be forged without the cluster shared key."""
+        from trapninja.ha.messages import HAMessage, HAMessageType
+        from trapninja.ha.state import HAState
+
+        msg = HAMessage(
+            msg_type=HAMessageType.HEARTBEAT,
+            sender_id="test-id",
+            timestamp=1000.0,
+            sequence=1,
+            state=HAState.PRIMARY,
+            priority=100,
+            uptime=100.0,
+        )
+        signing_secret = new_test_secret()
+        msg.sign(signing_secret)
+
+        assert msg.verify(new_test_secret()) is False
 
     def test_verify_no_checksum(self):
         """Test verify() returns False when no checksum."""
@@ -396,7 +425,7 @@ class TestHAMessageChecksum:
             uptime=100.0
         )
         
-        assert msg.verify() is False
+        assert msg.verify(new_test_secret()) is False
 
     def test_checksum_changes_with_content(self):
         """Test checksum changes when content changes."""
@@ -423,7 +452,11 @@ class TestHAMessageChecksum:
             uptime=100.0
         )
         
-        assert msg1.calculate_checksum() != msg2.calculate_checksum()
+        shared_secret = new_test_secret()
+        assert (
+            msg1.calculate_checksum(shared_secret)
+            != msg2.calculate_checksum(shared_secret)
+        )
 
 
 class TestHAMessageStr:
@@ -459,7 +492,7 @@ class TestMessageFactoryInit:
         """Test MessageFactory initialization."""
         from trapninja.ha.messages import MessageFactory
         
-        factory = MessageFactory("instance-123", priority=150)
+        factory, _ = _new_message_factory("instance-123", priority=150)
         
         assert factory.instance_id == "instance-123"
         assert factory.priority == 150
@@ -468,7 +501,7 @@ class TestMessageFactoryInit:
         """Test sequence starts at zero."""
         from trapninja.ha.messages import MessageFactory
         
-        factory = MessageFactory("instance-123", priority=100)
+        factory, _ = _new_message_factory("instance-123", priority=100)
         
         assert factory._sequence == 0
 
@@ -481,7 +514,7 @@ class TestMessageFactoryCreation:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance-123", priority=100)
+        factory, _ = _new_message_factory("instance-123", priority=100)
         
         msg1 = factory.create(HAMessageType.HEARTBEAT, HAState.PRIMARY)
         msg2 = factory.create(HAMessageType.HEARTBEAT, HAState.PRIMARY)
@@ -493,19 +526,19 @@ class TestMessageFactoryCreation:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance-123", priority=100)
+        factory, shared_secret = _new_message_factory("instance-123", priority=100)
         
         msg = factory.create(HAMessageType.HEARTBEAT, HAState.PRIMARY)
         
         assert msg.checksum is not None
-        assert msg.verify() is True
+        assert msg.verify(shared_secret) is True
 
     def test_create_sets_sender_id(self):
         """Test create() sets sender_id."""
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("my-instance", priority=100)
+        factory, _ = _new_message_factory("my-instance", priority=100)
         
         msg = factory.create(HAMessageType.HEARTBEAT, HAState.PRIMARY)
         
@@ -516,7 +549,7 @@ class TestMessageFactoryCreation:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=200)
+        factory, _ = _new_message_factory("instance", priority=200)
         
         msg = factory.create(HAMessageType.HEARTBEAT, HAState.PRIMARY)
         
@@ -527,7 +560,7 @@ class TestMessageFactoryCreation:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         # Wait a tiny bit
         time.sleep(0.01)
@@ -545,7 +578,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         msg = factory.heartbeat(HAState.PRIMARY)
         
@@ -557,7 +590,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         msg = factory.heartbeat_ack(HAState.SECONDARY)
         
@@ -569,7 +602,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         msg = factory.claim_primary(HAState.SECONDARY)
         
@@ -580,7 +613,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         msg = factory.yield_primary(HAState.PRIMARY)
         
@@ -591,7 +624,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         msg = factory.force_secondary(HAState.PRIMARY)
         
@@ -602,7 +635,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         msg = factory.status_request(HAState.INITIALIZING)
         
@@ -613,7 +646,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         status = {'uptime': 100, 'state': 'primary'}
         
         msg = factory.status_response(HAState.PRIMARY, status)
@@ -626,7 +659,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         msg = factory.shutdown(HAState.PRIMARY)
         
@@ -637,7 +670,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         
         msg = factory.config_request(HAState.SECONDARY)
         
@@ -648,7 +681,7 @@ class TestMessageFactoryHelpers:
         from trapninja.ha.messages import MessageFactory, HAMessageType
         from trapninja.ha.state import HAState
         
-        factory = MessageFactory("instance", priority=100)
+        factory, _ = _new_message_factory("instance", priority=100)
         factory.set_config_checksum("abc123")
         
         msg = factory.heartbeat(HAState.PRIMARY)

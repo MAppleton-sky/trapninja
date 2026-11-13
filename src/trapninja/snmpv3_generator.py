@@ -621,7 +621,13 @@ class SNMPv3Generator:
         engine_id = bytes.fromhex(user.engine_id)
         priv_key = self._localize_key(user.priv_passphrase, engine_id, auth_protocol)
         
-        if priv_protocol in ('DES', '3DES'):
+        if priv_protocol == '3DES':
+            raise ValueError(
+                "3DES is not a supported SNMP USM privacy protocol; "
+                "use DES or AES"
+            )
+
+        if priv_protocol == 'DES':
             # DES encryption
             des_key = priv_key[:8]
             pre_iv = priv_key[8:16]

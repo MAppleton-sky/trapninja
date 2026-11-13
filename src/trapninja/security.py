@@ -426,7 +426,7 @@ def validate_kdf_parameters(
 # SNMPv3 algorithms mandated by RFC 3414 (USM for SNMPv3)
 SNMPV3_RFC_ALGORITHMS = {
     'auth': {'MD5', 'SHA', 'SHA224', 'SHA256', 'SHA384', 'SHA512'},
-    'priv': {'DES', '3DES', 'AES128', 'AES192', 'AES256'},
+    'priv': {'DES', 'AES128', 'AES192', 'AES256'},
 }
 
 

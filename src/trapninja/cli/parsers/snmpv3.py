@@ -39,7 +39,7 @@ def add_snmpv3_subcommands(subparsers):
                           default='SHA', help='Auth protocol (default: SHA)')
     add_user.add_argument('--auth-passphrase', help='Auth passphrase')
     add_user.add_argument('--priv-protocol',
-                          choices=['NONE', 'DES', '3DES', 'AES128', 'AES192',
+                          choices=['NONE', 'DES', 'AES128', 'AES192',
                                    'AES256'],
                           default='AES128',
                           help='Privacy protocol (default: AES128)')

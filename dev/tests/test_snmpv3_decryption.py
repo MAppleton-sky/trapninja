@@ -626,3 +626,72 @@ class TestModuleAvailabilityFlags:
         
         # Either None (not installed) or a version string
         assert PYSNMP_VERSION is None or isinstance(PYSNMP_VERSION, str)
+
+
+class TestPrivacyProtocolStandards:
+    """Tests for standards-based privacy protocol support."""
+
+    def test_des_decryption_remains_available(self):
+        """RFC 3414 DES input continues to decrypt correctly."""
+        from trapninja.snmpv3_decryption import (
+            CRYPTO_AVAILABLE,
+            SNMPv3Decryptor,
+        )
+
+        if not CRYPTO_AVAILABLE:
+            pytest.skip("pycryptodome not available")
+
+        from Crypto.Cipher import DES
+
+        decryptor = SNMPv3Decryptor(MagicMock())
+        user = MagicMock()
+        user.priv_protocol = "DES"
+        user.auth_protocol = "SHA"
+        user.priv_passphrase = new_test_secret()
+        key_and_pre_iv = b"12345678" + b"\x00" * 8
+        plaintext = b"12345678"
+        encrypted = DES.new(
+            key_and_pre_iv[:8],
+            DES.MODE_CBC,
+            b"\x00" * 8,
+        ).encrypt(plaintext)
+
+        with patch(
+            "trapninja.snmpv3_decryption._localize_key",
+            return_value=key_and_pre_iv,
+        ):
+            result = decryptor._decrypt_pdu(
+                encrypted,
+                user,
+                b"\x00" * 8,
+                engine_boots=1,
+                engine_time=1,
+                engine_id=b"\x80\x00\x12\x34",
+            )
+
+        assert result == plaintext
+
+    def test_3des_is_not_misinterpreted_as_des(self):
+        """Unsupported 3DES credentials do not enter the DES decryptor."""
+        from trapninja.snmpv3_decryption import SNMPv3Decryptor
+
+        decryptor = SNMPv3Decryptor(MagicMock())
+        user = MagicMock()
+        user.priv_protocol = "3DES"
+        user.auth_protocol = "SHA"
+        user.priv_passphrase = new_test_secret()
+
+        with patch(
+            "trapninja.snmpv3_decryption._localize_key",
+            return_value=b"\x00" * 16,
+        ):
+            result = decryptor._decrypt_pdu(
+                b"\x00" * 8,
+                user,
+                b"\x00" * 8,
+                engine_boots=1,
+                engine_time=1,
+                engine_id=b"\x80\x00\x12\x34",
+            )
+
+        assert result is None

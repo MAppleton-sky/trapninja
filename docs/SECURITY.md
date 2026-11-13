@@ -9,9 +9,9 @@ TrapNinja has been updated to address the following Common Weakness Enumerations
 | CWE | Description | Status |
 |-----|-------------|--------|
 | CWE-284 | Improper Access Control (Bind Address) | Fixed |
-| CWE-327 | Use of Broken or Risky Cryptographic Algorithm | Mitigated with warnings |
-| CWE-23 | Relative Path Traversal | Fixed |
-| CWE-916 | Use of Password Hash With Insufficient Computational Effort | Fixed |
+| CWE-327 | Use of Broken or Risky Cryptographic Algorithm | SNMP standards exception; non-SNMP checksums use SHA-256 |
+| CWE-23 | Relative Path Traversal | Fixed; local diagnostic path findings are false positives |
+| CWE-916 | Use of Password Hash With Insufficient Computational Effort | Fixed for password derivation; checksum classifications are false positives |
 
 ## CWE-284: Improper Access Control (Bind Address)
 
@@ -80,18 +80,20 @@ TrapNinja implements **SNMPv3 protocol support**, which is governed by RFC 3414 
 - **Authentication**: MD5 (MD5-96 HMAC) and SHA-1 (SHA-96 HMAC)
 - **Privacy**: DES (DES-CBC)
 
-These algorithms cannot be removed without breaking protocol compatibility with network devices.
+These standard-defined algorithms cannot be removed without breaking protocol
+compatibility with network devices. AES-128-CFB is also supported under RFC 3826.
 
 ### Remediation Applied
 
 1. **Documentation**: Added security notes to affected files explaining RFC 3414 requirements
 2. **Warnings**: Implemented runtime warnings when legacy algorithms are used
 3. **Recommendations**: Log messages recommend stronger alternatives where device support exists
-4. **Non-SNMP Code**: Updated all non-SNMP cryptographic operations to use SHA-256
+4. **Non-SNMP Code**: Uses HMAC-SHA-256 for HA authentication and SHA-256 for config checksums
 
 **Files Modified:**
 - `snmpv3_decryption.py` - Added CWE-327 documentation and runtime warnings
-- `ha/sync/config_bundle.py` - Changed from MD5 to SHA-256 for checksums
+- `ha/sync/manager.py` - Config drift checksums use SHA-256
+- `ha/messages.py`, `ha/cluster.py`, and `ha/transport.py` - HA messages use HMAC-SHA-256, TLS 1.3 mutual authentication, and replay checks
 - `security.py` (new) - Security utilities with algorithm validation
 
 ### Example Log Output
@@ -112,6 +114,19 @@ INFO: SNMPv3 encryption: Using DES (RFC 3414 required). Consider AES-128+ where 
 
 3. **Security Audit**: Review logs for legacy algorithm warnings and upgrade devices where possible
 
+### HA Peer Authentication
+
+HA communication is separate from SNMP and does not change SNMPv3 wire
+behavior. When HA is enabled, both nodes require a shared secret of at least
+32 UTF-8 bytes. TLS 1.3 mutual authentication is enabled by default. Explicitly
+setting `tls_enabled` to `false` permits unencrypted traffic on an isolated
+management network and logs a startup WARNING; this requires a deployment
+security exception, not an SNMP standards exception. Native HA messages and JSON
+config-sync envelopes use HMAC-SHA-256 with constant-time verification and
+sequence-window replay protection. Missing or invalid authentication is
+rejected before message dispatch. See [HA configuration](./HA.md#authenticated-ha-channel)
+for the coordinated upgrade and certificate requirements.
+
 ## CWE-23: Path Traversal Prevention
 
 ### Background
@@ -124,10 +139,12 @@ Path traversal vulnerabilities allow attackers to access files outside the inten
 2. **Path Canonicalization**: All paths are resolved to absolute paths before validation
 3. **Directory Containment**: Paths must remain within the configuration directory
 4. **Pattern Detection**: Input is checked for path traversal sequences
+5. **Config Sync Allowlist**: Received HA bundles can write only named shared configuration files
 
 **Files Modified:**
 - `config.py` - Added `_validate_config_path()` function and `ALLOWED_CONFIG_FILES` allowlist
 - `cli/validation.py` - Already had traversal pattern detection (confirmed adequate)
+- `ha/sync/manager.py` - Rejects config bundle filenames outside the shared-config allowlist
 - `security.py` (new) - `SecurePath` class for secure path operations
 
 ### Design Note: Hardcoded Paths
@@ -281,8 +298,12 @@ After applying these fixes, run the security scanner again. Expected results:
 | Finding | Expected Status |
 |---------|-----------------|
 | CWE-284 (Bind to 0.0.0.0) | Fixed - Configurable bind address |
-| CWE-327 (MD5/SHA1/DES in SNMP) | Acknowledged - RFC 3414 requirement |
-| CWE-327 (MD5 in checksums) | Fixed - Now uses SHA-256 |
+| CWE-327 (MD5/SHA1/DES in SNMP) | Accepted standards-compatibility exception; warning retained |
+| CWE-327 (3DES implemented with DES) | Fixed by rejecting the unsupported/misimplemented setting |
+| CWE-327 (HA message MD5) | Fixed with required HMAC-SHA-256 and TLS 1.3 mutual authentication |
+| CWE-916 (HA message checksum) | CWE misclassification; actual unkeyed-authentication flaw fixed |
+| CWE-916 (config drift checksums) | CWE misclassification; checksums are not password hashes, now SHA-256 |
+| CWE-23 (local SNMPv3 diagnostic file input) | False positive; path is intentionally selected by a local CLI user |
 | CWE-23 (Path traversal) | Fixed - Path validation added |
 | CWE-916 (PBKDF2 iterations) | Fixed - Increased to 600,000 |
 
@@ -295,6 +316,7 @@ After applying these fixes, run the security scanner again. Expected results:
 ## References
 
 - [RFC 3414 - User-based Security Model for SNMPv3](https://tools.ietf.org/html/rfc3414)
+- [RFC 3826 - AES Privacy Protocol for SNMPv3 USM](https://www.rfc-editor.org/rfc/rfc3826)
 - [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
 - [CWE-284: Improper Access Control](https://cwe.mitre.org/data/definitions/284.html)
 - [CWE-327: Use of a Broken or Risky Cryptographic Algorithm](https://cwe.mitre.org/data/definitions/327.html)

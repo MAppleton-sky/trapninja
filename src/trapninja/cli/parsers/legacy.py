@@ -116,7 +116,7 @@ def add_legacy_arguments(parser: argparse.ArgumentParser):
                         default='SHA', help=_S)
     parser.add_argument('--auth-passphrase', type=str, help=_S)
     parser.add_argument('--priv-protocol', type=str,
-                        choices=['NONE', 'DES', '3DES', 'AES128', 'AES192',
+                        choices=['NONE', 'DES', 'AES128', 'AES192',
                                  'AES256'],
                         default='AES128', help=_S)
     parser.add_argument('--priv-passphrase', type=str, help=_S)

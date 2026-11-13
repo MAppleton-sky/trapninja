@@ -43,6 +43,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.10.0] - 2026-11-13
+
+### Added
+
+- Add the HA `tls_enabled` configuration toggle (default `true`). Explicitly
+  disabling TLS permits unencrypted HA/config-sync traffic on an isolated
+  management network and logs a startup warning. Shared-secret HMAC,
+  sequence replay protection, and bounded framing remain mandatory.
+- Require certificate paths only when TLS is enabled. TLS failures never
+  automatically downgrade to plaintext; both peers must use the same setting
+  and be restarted together.
+
+## [0.9.0] - 2026-11-13
+
+### Security
+
+- Authenticate HA native and JSON config-sync messages with HMAC-SHA-256,
+  require TLS 1.3 mutual authentication, and reject duplicate/stale sequences
+  before dispatch.
+- Require the HA TLS certificate, private key, CA, and shared secret before
+  starting an enabled HA listener. HA 0.9.0 wire/configuration is incompatible
+  with 0.8.8; upgrade both nodes together.
+- Reject the `3DES` privacy selection, which previously invoked DES rather than
+  triple-DES. Preserve RFC 3414 DES and RFC 3826 AES support and document the
+  legacy DES compatibility exception.
+- Replace non-SNMP HA config-drift MD5 checksums with SHA-256.
+- Restrict synchronized config writes to the shared-file allowlist to prevent
+  paths supplied by a peer from escaping the config directory.
+
+### Fixed
+
+- Fail fast on malformed HA configuration instead of silently substituting
+  defaults that could disable HA.
+
 ## [0.8.8] - 2026-10-26
 
 ### Fixed
@@ -1226,7 +1260,9 @@ When contributing, please:
 
 ---
 
-[Unreleased]: https://github.com/yourusername/trapninja/compare/v0.8.8...HEAD
+[Unreleased]: https://github.com/yourusername/trapninja/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/yourusername/trapninja/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/yourusername/trapninja/compare/v0.8.8...v0.9.0
 [0.8.8]: https://github.com/yourusername/trapninja/compare/v0.8.7...v0.8.8
 [0.8.7]: https://github.com/yourusername/trapninja/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/yourusername/trapninja/compare/v0.8.5...v0.8.6

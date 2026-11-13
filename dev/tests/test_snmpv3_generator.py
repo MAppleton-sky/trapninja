@@ -294,6 +294,48 @@ class TestSNMPv3Generator(unittest.TestCase):
         result = generator.generate(event, username='nonexistent')
         self.assertIsNone(result)
 
+    def test_des_encryption_remains_available_for_rfc3414(self):
+        """RFC 3414 DES privacy remains interoperable for legacy devices."""
+        from trapninja.snmpv3_generator import SNMPv3Generator, CRYPTO_AVAILABLE
+
+        if not CRYPTO_AVAILABLE:
+            self.skipTest("pycryptodome not available")
+
+        user = _make_mock_user()
+        user.priv_protocol = 'DES'
+        generator = SNMPv3Generator(_make_mock_credential_store(users=[user]))
+
+        encrypted = generator._encrypt_scoped_pdu(
+            b'scoped-pdu',
+            user,
+            engine_boots=1,
+            engine_time=1,
+            priv_params=b'\x00' * 8,
+        )
+
+        self.assertTrue(encrypted)
+        self.assertEqual(len(encrypted) % 8, 0)
+
+    def test_3des_is_rejected_instead_of_using_des(self):
+        """A 3DES selection must not silently execute the single-DES cipher."""
+        from trapninja.snmpv3_generator import SNMPv3Generator, CRYPTO_AVAILABLE
+
+        if not CRYPTO_AVAILABLE:
+            self.skipTest("pycryptodome not available")
+
+        user = _make_mock_user()
+        user.priv_protocol = '3DES'
+        generator = SNMPv3Generator(_make_mock_credential_store(users=[user]))
+
+        with self.assertRaisesRegex(ValueError, "3DES is not a supported"):
+            generator._encrypt_scoped_pdu(
+                b'scoped-pdu',
+                user,
+                engine_boots=1,
+                engine_time=1,
+                priv_params=b'\x00' * 8,
+            )
+
 
 # =============================================================================
 # ASN.1 ENCODING TESTS

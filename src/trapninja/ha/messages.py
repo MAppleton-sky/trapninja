@@ -11,6 +11,8 @@ Version: 2.1.0
 
 import json
 import hashlib
+import hmac
+import threading
 from enum import Enum
 from dataclasses import dataclass, asdict, field
 from typing import Optional, Dict, Any
@@ -102,7 +104,7 @@ class HAMessage:
         priority: Priority value of sender
         uptime: Uptime of sender in seconds
         last_trap_time: Timestamp of last processed trap
-        checksum: MD5 checksum for integrity
+        checksum: HMAC-SHA-256 authentication tag
         payload: Optional additional data
         config_checksum: Checksum of shared configuration (for sync detection)
     """
@@ -222,43 +224,53 @@ class HAMessage:
         """
         return cls.from_json(data.decode('utf-8'))
     
-    def calculate_checksum(self) -> str:
+    def calculate_checksum(self, shared_secret: str) -> str:
         """
-        Calculate MD5 checksum of message content.
+        Calculate HMAC-SHA-256 over the message content.
         
         The checksum covers all fields except the checksum itself.
         Uses backward-compatible serialization to handle version differences
         between HA cluster nodes.
         
         Returns:
-            Hex-encoded MD5 checksum
+            Hex-encoded HMAC-SHA-256 authentication tag
         """
+        if not shared_secret:
+            raise ValueError("HA shared_secret is required for message authentication")
+
         # Use backward-compatible dict (excludes newer fields when null)
         data = self.to_dict(for_checksum=True)
         data.pop('checksum', None)
-        content = json.dumps(data, sort_keys=True)
-        return hashlib.md5(content.encode()).hexdigest()
-    
-    def sign(self) -> 'HAMessage':
+        content = json.dumps(data, sort_keys=True).encode()
+        return hmac.new(
+            shared_secret.encode('utf-8'),
+            content,
+            hashlib.sha256,
+        ).hexdigest()
+
+    def sign(self, shared_secret: str) -> 'HAMessage':
         """
-        Sign message by calculating and setting checksum.
+        Authenticate the message with the configured shared secret.
         
         Returns:
             Self for chaining
         """
-        self.checksum = self.calculate_checksum()
+        self.checksum = self.calculate_checksum(shared_secret)
         return self
     
-    def verify(self) -> bool:
+    def verify(self, shared_secret: str) -> bool:
         """
-        Verify message checksum.
+        Verify the message authentication tag.
         
         Returns:
-            True if checksum is valid
+            True if the authentication tag is valid
         """
-        if not self.checksum:
+        if not self.checksum or not shared_secret:
             return False
-        return self.calculate_checksum() == self.checksum
+        return hmac.compare_digest(
+            self.calculate_checksum(shared_secret),
+            self.checksum,
+        )
     
     def __str__(self) -> str:
         return (
@@ -277,10 +289,12 @@ class MessageFactory:
     with automatic sequence numbering and checksum calculation.
     """
     
-    def __init__(self, instance_id: str, priority: int):
+    def __init__(self, instance_id: str, priority: int, shared_secret: str = ""):
         self.instance_id = instance_id
         self.priority = priority
+        self._shared_secret = shared_secret
         self._sequence = 0
+        self._sequence_lock = threading.Lock()
         self._start_time = __import__('time').time()
         self._config_checksum: Optional[str] = None
     
@@ -290,8 +304,9 @@ class MessageFactory:
     
     def _next_sequence(self) -> int:
         """Get next sequence number."""
-        self._sequence += 1
-        return self._sequence
+        with self._sequence_lock:
+            self._sequence += 1
+            return self._sequence
     
     def _uptime(self) -> float:
         """Get current uptime."""
@@ -330,7 +345,7 @@ class MessageFactory:
             payload=payload,
             config_checksum=config_checksum or self._config_checksum
         )
-        return message.sign()
+        return message.sign(self._shared_secret)
     
     def heartbeat(self, state: HAState, last_trap_time: Optional[float] = None) -> HAMessage:
         """Create a heartbeat message."""

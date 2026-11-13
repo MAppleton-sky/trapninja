@@ -34,27 +34,16 @@ All HIGH and MEDIUM priority security and usability issues identified in the cod
 ### 🟡 MEDIUM Priority - ALL RESOLVED
 
 #### 2. HA Message Authentication Upgraded to HMAC-SHA256 (FIXED)
-**Location:** `ha/cluster.py` (formerly `ha.py`, removed in v0.7.13)
-**Issue:** HA messages used MD5 for checksums (cryptographically broken).
+**Location:** `ha/messages.py`, `ha/cluster.py`, and `ha/transport.py`
+**Issue:** HA messages used an unkeyed MD5 checksum, which did not authenticate the sender.
 
 **Implementation:**
-- Replaced MD5 with HMAC-SHA256 when `shared_secret` is configured
-- Falls back to SHA256 (not MD5) when no shared secret
-- Uses `hmac.compare_digest()` for constant-time comparison (prevents timing attacks)
-- Backward compatible: works with older nodes during rolling upgrades
-- Added `hmac` import
-
-```python
-def calculate_checksum(self, shared_secret: str = "") -> str:
-    if shared_secret:
-        return hmac.new(
-            shared_secret.encode('utf-8'),
-            content,
-            hashlib.sha256
-        ).hexdigest()
-    else:
-        return hashlib.sha256(content).hexdigest()
-```
+- Uses mandatory HMAC-SHA-256 with `hmac.compare_digest()`
+- Requires a shared secret when HA is enabled; TLS 1.3 mutual authentication is the default
+- Explicit `tls_enabled: false` permits unencrypted traffic on an isolated management network, retaining HMAC and replay checks
+- Authenticates both native HA and JSON config-sync messages and checks sequence numbers
+- Fails closed before dispatch; there is no unauthenticated checksum fallback
+- The wire/config change requires a coordinated upgrade of both peers
 
 #### 3. JSON Deserialization Size Limits (FIXED)
 **Locations:** `control.py`, `ha/cluster.py`
@@ -175,12 +164,16 @@ trapninja config show --json
 ## Security Configuration Recommendations
 
 ### 1. HA Shared Secret
-Always configure a shared secret for HA communication:
+For enabled HA, configure the same high-entropy secret (at least 32 UTF-8 bytes)
+on both peers, along with TLS 1.3 mutual-authentication certificates:
 
 ```json
 {
   "enabled": true,
-  "shared_secret": "your-secure-random-string-here",
+  "shared_secret": "PROVISION_A_RANDOM_SECRET_OF_AT_LEAST_32_BYTES",
+  "tls_cert_file": "/etc/trapninja/ha/node-cert.pem",
+  "tls_key_file": "/etc/trapninja/ha/node-key.pem",
+  "tls_ca_file": "/etc/trapninja/ha/cluster-ca.pem",
   ...
 }
 ```

@@ -316,7 +316,7 @@ def _log_legacy_algorithm_warning(algorithm: str, context: str):
                 f"SNMPv3 {context}: Using SHA-1 (RFC 3414 default). "
                 f"Consider SHA-256 where device supports it. [CWE-327 acknowledged]"
             )
-        elif algorithm.upper() in ('DES', '3DES'):
+        elif algorithm.upper() == 'DES':
             logger.info(
                 f"SNMPv3 {context}: Using {algorithm} (RFC 3414 required). "
                 f"Consider AES-128+ where device supports it. [CWE-327 acknowledged]"
@@ -704,9 +704,16 @@ class SNMPv3Decryptor:
             # Localize the privacy key
             priv_key = _localize_key(user.priv_passphrase, engine_id, auth_protocol)
             
-            if priv_protocol in ('DES', '3DES'):
+            if priv_protocol == '3DES':
+                logger.warning(
+                    "Unsupported SNMPv3 privacy protocol 3DES; "
+                    "use DES or AES as configured by the SNMP USM standards"
+                )
+                return None
+
+            if priv_protocol == 'DES':
                 # DES decryption - Security Note: DES is required by RFC 3414
-                _log_legacy_algorithm_warning(priv_protocol, 'encryption')
+                _log_legacy_algorithm_warning('DES', 'encryption')
                 des_key = priv_key[:8]
                 pre_iv = priv_key[8:16]
                 iv = bytes(a ^ b for a, b in zip(pre_iv, priv_params[:8]))

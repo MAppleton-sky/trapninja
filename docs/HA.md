@@ -83,14 +83,18 @@ Location: `config/ha_config.json`
     "enabled": true,
     "mode": "primary",
     "peer_host": "192.168.1.102",
-   "peer_port": 60006,
-   "listen_port": 60006,
+    "peer_port": 60006,
+    "listen_port": 60006,
     "listen_address": "0.0.0.0",
     "priority": 150,
     "heartbeat_interval": 1.0,
     "heartbeat_timeout": 3.0,
     "failover_delay": 2.0,
-    "shared_secret": "your-secret-key",
+    "shared_secret": "GENERATE_A_RANDOM_SECRET_OF_AT_LEAST_32_BYTES",
+    "tls_enabled": true,
+    "tls_cert_file": "/etc/trapninja/ha/node-cert.pem",
+    "tls_key_file": "/etc/trapninja/ha/node-key.pem",
+    "tls_ca_file": "/etc/trapninja/ha/cluster-ca.pem",
     "auto_failback": false
 }
 ```
@@ -109,8 +113,52 @@ Location: `config/ha_config.json`
 | `heartbeat_interval` | float | 1.0 | Seconds between heartbeats |
 | `heartbeat_timeout` | float | 3.0 | Seconds before peer is considered dead |
 | `failover_delay` | float | 2.0 | Delay before assuming PRIMARY role |
-| `shared_secret` | string | - | Authentication key for HA messages |
+| `shared_secret` | string | - | Shared HMAC key; required for HA and must be at least 32 UTF-8 bytes |
+| `tls_enabled` | bool | true | Encrypt HA and config-sync traffic with TLS 1.3; disabling requires an isolated management network |
+| `tls_cert_file` | string | - | Local TLS certificate chain, signed by the cluster CA |
+| `tls_key_file` | string | - | Local TLS private key; protect it from non-root access |
+| `tls_ca_file` | string | - | CA certificate used to verify peer certificates |
 | `auto_failback` | bool | false | Automatically return to SECONDARY when original PRIMARY returns |
+
+### Authenticated HA Channel
+
+When HA is enabled, both nodes require a shared secret of at least 32 UTF-8
+bytes. TLS 1.3 mutual authentication is enabled by default. When TLS is
+enabled, the local certificate and private
+key must be valid; each peer certificate must chain to the configured CA, and
+the peer certificate subject alternative name must match the configured
+`peer_host`. Keep the private key readable only by the TrapNinja service
+account. Provision the same high-entropy `shared_secret` securely on both
+nodes; it is never logged.
+
+All native HA messages and JSON config-sync requests and responses are
+authenticated with HMAC-SHA-256. Sequence numbers are checked to reject
+duplicates and stale replays. The transport uses bounded, length-prefixed
+messages so the receiver does not dispatch unauthenticated or incomplete data.
+
+The shared secret is mandatory whenever HA is enabled; TLS files are mandatory
+when `tls_enabled` is true. TrapNinja 0.8.8 peers cannot communicate with
+the authenticated transport. Provision the certificates and secret on both
+nodes, then upgrade/restart both nodes as a coordinated change. Do not leave a
+mixed-version pair running.
+
+#### Temporarily Disabling TLS
+
+Set `"tls_enabled": false` in `/etc/trapninja/ha_config.json` on **both** peers
+and coordinate their restart. This is a configuration option, not a legacy
+CLI flag. Certificate paths need not be configured in this mode.
+
+Disabling TLS leaves HA and config-sync traffic unencrypted: HMAC authenticates
+messages but does not hide their contents. Use only on an isolated management
+network with firewall access limited to the peer. Startup logs a WARNING.
+HMAC-SHA-256, replay protection, bounded framing, and the shared secret remain
+mandatory. This is not an SNMP standards exception and does not alter SNMP
+algorithm support.
+
+To enable TLS, provision the certificates and CA, set `"tls_enabled": true`
+on both peers, then coordinate their restart. No automatic downgrade occurs
+if certificates are missing/invalid or TLS negotiation fails. Changing the
+setting requires a restart; mismatched settings cannot communicate.
 
 ## HA States
 
@@ -400,70 +448,18 @@ trapninja sync now --force
 
 For detailed config sync documentation, see [CONFIG_SYNC.md](CONFIG_SYNC.md).
 
-## Rolling Upgrades and Version Compatibility
+## Upgrade Compatibility
 
-TrapNinja HA supports mixed-version operation during rolling upgrades.
+The authenticated TLS 1.3 transport and length-prefixed HA wire format in
+version 0.9.0 are incompatible with version 0.8.8 and earlier. Mixed-version
+HA operation is not supported. Provision the certificate, CA, and shared
+secret on both nodes, then coordinate the deployment and restart of both
+nodes. Confirm that both peers report connected before returning the pair to
+normal operation.
 
-### Version Compatibility (0.7.9+)
-
-Starting with version 0.7.9, TrapNinja HA uses backward-compatible message
-serialization that allows nodes running different versions to communicate
-without checksum failures.
-
-**How it works:**
-- Newer optional fields (like `config_checksum`) are excluded from checksum
-  calculation when null
-- Older versions that don't have these fields will produce matching checksums
-- This enables zero-downtime upgrades in HA clusters
-
-### Rolling Upgrade Procedure
-
-1. **Upgrade Secondary First**:
-   ```bash
-   # On Secondary
-   trapninja daemon stop
-   # Deploy new version
-   trapninja daemon start
-   ```
-
-2. **Verify Secondary Health**:
-   ```bash
-   trapninja ha status
-   # Confirm SECONDARY state, peer connected
-   ```
-
-3. **Failover to Secondary**:
-   ```bash
-   # On Primary
-   trapninja ha demote
-   ```
-
-4. **Upgrade Original Primary**:
-   ```bash
-   trapninja daemon stop
-   # Deploy new version
-   trapninja daemon start
-   ```
-
-5. **Optional: Restore Original Roles**:
-   ```bash
-   # If you want original primary back as primary
-   trapninja ha promote
-   ```
-
-### Troubleshooting Version Mismatches
-
-If you see "HA message checksum failed" in logs:
-
-1. **Check Versions**: Ensure both nodes are running 0.7.9 or later
-2. **View Debug Logs**: Check debug output for checksum details
-3. **Upgrade Both Nodes**: If running pre-0.7.9 on either node, upgrade both
-
-```bash
-# Enable debug logging temporarily
-export TRAPNINJA_LOG_LEVEL=DEBUG
-trapninja daemon start
-```
+Authentication failures are logged as rejected HA messages. Check that both
+nodes use the same high-entropy shared secret, certificates chain to the
+configured CA, and each certificate SAN matches the other node's `peer_host`.
 
 ---
 
@@ -500,14 +496,17 @@ trapninja daemon start
     "enabled": true,
     "mode": "primary",
     "peer_host": "192.168.1.102",
-   "peer_port": 60006,
-   "listen_port": 60006,
+    "peer_port": 60006,
+    "listen_port": 60006,
     "listen_address": "192.168.1.101",
     "priority": 150,
     "heartbeat_interval": 1.0,
     "heartbeat_timeout": 3.0,
     "failover_delay": 2.0,
-    "shared_secret": "trapninja-ha-secret-2025",
+    "shared_secret": "PROVISION_THE_SAME_RANDOM_SECRET_OF_AT_LEAST_32_BYTES",
+    "tls_cert_file": "/etc/trapninja/ha/node-cert.pem",
+    "tls_key_file": "/etc/trapninja/ha/node-key.pem",
+    "tls_ca_file": "/etc/trapninja/ha/cluster-ca.pem",
     "auto_failback": false
 }
 ```
@@ -526,11 +525,14 @@ trapninja daemon start
     "heartbeat_interval": 1.0,
     "heartbeat_timeout": 3.0,
     "failover_delay": 2.0,
-    "shared_secret": "trapninja-ha-secret-2025",
+    "shared_secret": "PROVISION_THE_SAME_RANDOM_SECRET_OF_AT_LEAST_32_BYTES",
+    "tls_cert_file": "/etc/trapninja/ha/node-cert.pem",
+    "tls_key_file": "/etc/trapninja/ha/node-key.pem",
+    "tls_ca_file": "/etc/trapninja/ha/cluster-ca.pem",
     "auto_failback": false
 }
 ```
 
 ---
 
-**Last Updated**: 2025-01-27
+**Last Updated**: 2026-11-13

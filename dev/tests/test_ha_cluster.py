@@ -419,6 +419,236 @@ class TestHAClusterConfigSync:
         assert result['direction'] == 'pull'
 
 
+class TestHAClusterMessageAuthentication:
+    """Tests for authentication at the HA connection boundary."""
+
+    def test_bounds_tls_handshake_before_wrapping_connection(self):
+        """A peer cannot hold an HA handler indefinitely during TLS setup."""
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+
+        cluster = HACluster(HAConfig(), MagicMock())
+        raw_socket = MagicMock()
+        tls_socket = MagicMock()
+        events = []
+        raw_socket.settimeout.side_effect = lambda timeout: events.append(
+            ("timeout", timeout)
+        )
+        cluster.server_tls_context = MagicMock()
+        cluster.server_tls_context.wrap_socket.side_effect = (
+            lambda conn, server_side: events.append(("wrap", server_side))
+            or tls_socket
+        )
+
+        with patch(
+            "trapninja.ha.cluster.receive_frame",
+            side_effect=socket.timeout,
+        ):
+            cluster._handle_connection(raw_socket, ("local", 0))
+
+        assert events == [("timeout", 5.0), ("wrap", True)]
+
+    @pytest.mark.parametrize("tls_enabled", [True, False])
+    def test_rejects_forged_native_message_before_dispatch(self, tls_enabled):
+        """A valid public checksum cannot authorize a forged peer message."""
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+        from trapninja.ha.messages import HAMessageType, MessageFactory
+        from trapninja.ha.state import HAState
+        from trapninja.ha.transport import send_frame
+        from fixtures.secrets import new_test_secret
+
+        cluster = HACluster(
+            HAConfig(shared_secret=new_test_secret(), tls_enabled=tls_enabled),
+            MagicMock(),
+        )
+        cluster.server_tls_context = MagicMock()
+        cluster.server_tls_context.wrap_socket.side_effect = (
+            lambda conn, server_side: conn
+        )
+        cluster._process_message = MagicMock()
+        forged = MessageFactory(
+            "peer-instance",
+            priority=100,
+            shared_secret=new_test_secret(),
+        ).create(HAMessageType.CLAIM_PRIMARY, HAState.PRIMARY)
+
+        client_sock, server_sock = socket.socketpair()
+        send_frame(client_sock, forged.to_bytes())
+        try:
+            cluster._handle_connection(server_sock, ("local", 0))
+            cluster._process_message.assert_not_called()
+        finally:
+            client_sock.close()
+            server_sock.close()
+
+    @pytest.mark.parametrize("tls_enabled", [True, False])
+    def test_rejects_unauthenticated_json_config_request(self, tls_enabled):
+        """Config-sync JSON cannot reach handlers without a valid HMAC."""
+        import json
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+        from trapninja.ha.transport import send_frame
+        from fixtures.secrets import new_test_secret
+
+        cluster = HACluster(
+            HAConfig(shared_secret=new_test_secret(), tls_enabled=tls_enabled),
+            MagicMock(),
+        )
+        cluster.server_tls_context = MagicMock()
+        cluster.server_tls_context.wrap_socket.side_effect = (
+            lambda conn, server_side: conn
+        )
+        cluster._handle_config_request_json = MagicMock()
+
+        client_sock, server_sock = socket.socketpair()
+        send_frame(
+            client_sock,
+            json.dumps({
+                "type": "config_request",
+                "sender": "untrusted",
+                "sequence": 1,
+            }).encode(),
+        )
+        try:
+            cluster._handle_connection(server_sock, ("local", 0))
+            cluster._handle_config_request_json.assert_not_called()
+        finally:
+            client_sock.close()
+            server_sock.close()
+
+    def test_enabled_ha_fails_before_listener_without_transport_credentials(self):
+        """Invalid secure transport settings prevent any HA listener startup."""
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+
+        cluster = HACluster(HAConfig(enabled=True), MagicMock())
+
+        assert cluster.start() is False
+        assert cluster.listen_socket is None
+
+    def test_plaintext_start_does_not_load_certificates(self, caplog):
+        """Explicit plaintext mode warns and configures sync without changing roles."""
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+        from fixtures.secrets import new_test_secret
+
+        cluster = HACluster(
+            HAConfig(
+                enabled=True, tls_enabled=False, shared_secret=new_test_secret(),
+                startup_peer_check=False,
+            ),
+            MagicMock(),
+        )
+        cluster.config_sync = MagicMock()
+        with patch("trapninja.ha.cluster.create_tls_contexts") as create_tls, \
+                patch.object(cluster, "_start_listener", return_value=True), \
+                patch.object(cluster, "_start_heartbeat"):
+            assert cluster.start() is True
+        create_tls.assert_not_called()
+        assert cluster.config_sync.configure_transport.call_args.kwargs == {
+            "tls_enabled": False,
+        }
+        assert "HA TLS is disabled" in caplog.text
+
+    def test_plaintext_native_message_is_authenticated_and_replay_checked(self):
+        """Disabling TLS still dispatches a signed message only once."""
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+        from trapninja.ha.messages import HAMessageType, MessageFactory
+        from trapninja.ha.state import HAState
+        from trapninja.ha.transport import send_frame
+        from fixtures.secrets import new_test_secret
+
+        secret = new_test_secret()
+        cluster = HACluster(HAConfig(tls_enabled=False, shared_secret=secret), MagicMock())
+        cluster._process_message = MagicMock()
+        message = MessageFactory("peer", 100, secret).create(
+            HAMessageType.CLAIM_PRIMARY, HAState.PRIMARY,
+        )
+        for _ in range(2):
+            client_sock, server_sock = socket.socketpair()
+            try:
+                send_frame(client_sock, message.to_bytes())
+                cluster._handle_connection(server_sock, ("local", 0))
+            finally:
+                client_sock.close()
+                server_sock.close()
+        cluster._process_message.assert_called_once()
+
+    @pytest.mark.parametrize("message_type", ["config_request", "config_push"])
+    def test_plaintext_json_message_is_authenticated_and_replay_checked(self, message_type):
+        """Plaintext config requests and pushes reach handlers only once per sequence."""
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+        from trapninja.ha.transport import encode_authenticated_json, send_frame
+        from fixtures.secrets import new_test_secret
+
+        secret = new_test_secret()
+        cluster = HACluster(HAConfig(tls_enabled=False, shared_secret=secret), MagicMock())
+        handler_name = (
+            "_handle_config_request_json"
+            if message_type == "config_request" else "_handle_config_push_json"
+        )
+        message = encode_authenticated_json(
+            {"type": message_type, "sender": "peer", "sequence": 1}, secret,
+        )
+        with patch.object(cluster, handler_name) as handler:
+            for _ in range(2):
+                client_sock, server_sock = socket.socketpair()
+                try:
+                    send_frame(client_sock, message)
+                    cluster._handle_connection(server_sock, ("local", 0))
+                finally:
+                    client_sock.close()
+                    server_sock.close()
+            handler.assert_called_once()
+
+    def test_tls_failure_does_not_downgrade(self):
+        """Invalid TLS configuration fails before a plaintext listener can start."""
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+        from fixtures.secrets import new_test_secret
+
+        cluster = HACluster(
+            HAConfig(
+                enabled=True, shared_secret=new_test_secret(),
+                tls_cert_file="/missing/cert", tls_key_file="/missing/key",
+                tls_ca_file="/missing/ca",
+            ),
+            MagicMock(),
+        )
+        with patch("trapninja.ha.cluster.create_tls_contexts", side_effect=OSError), \
+                patch.object(cluster, "_start_listener") as listener:
+            assert cluster.start() is False
+        listener.assert_not_called()
+
+    @pytest.mark.parametrize("discover", [True, False])
+    def test_plaintext_outbound_messages_use_framing(self, discover):
+        """Discovery and normal sends work without attempting TLS wrapping."""
+        from trapninja.ha.cluster import HACluster
+        from trapninja.ha.config import HAConfig
+        from trapninja.ha.messages import MessageFactory
+        from trapninja.ha.state import HAState
+        from fixtures.secrets import new_test_secret
+
+        secret = new_test_secret()
+        cluster = HACluster(HAConfig(tls_enabled=False, shared_secret=secret), MagicMock())
+        response = MessageFactory("peer", 100, secret).status_response(
+            HAState.PRIMARY, {},
+        )
+        with patch("trapninja.ha.cluster.socket.socket") as socket_factory, \
+                patch("trapninja.ha.cluster.send_frame") as send, \
+                patch("trapninja.ha.cluster.receive_frame", return_value=response.to_bytes()):
+            if discover:
+                assert cluster._discover_peer() is True
+            else:
+                cluster._send_message_to_peer(cluster.msg_factory.heartbeat(HAState.SECONDARY))
+            send.assert_called_once()
+            assert send.call_args.args[0] is socket_factory.return_value
+            socket_factory.return_value.close.assert_called_once()
+
+
 class TestHAClusterMessageFactory:
     """Tests for HACluster message factory."""
 

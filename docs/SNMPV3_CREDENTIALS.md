@@ -1,6 +1,6 @@
 # TrapNinja SNMPv3 Credentials Guide
 
-**Version 0.8.8 (Beta)**
+**Version 0.10.0 (Beta)**
 
 Complete guide to managing SNMPv3 user credentials for trap decryption.
 
@@ -148,8 +148,8 @@ unset SNMPV3_AUTH_PASS SNMPV3_PRIV_PASS
 | Protocol | Description | Recommendation |
 |----------|-------------|----------------|
 | `NONE` | No encryption | Not recommended |
-| `DES` | DES-CBC | Legacy, avoid |
-| `3DES` | 3DES-EDE | Legacy, avoid |
+| `DES` | DES-CBC (RFC 3414) | Standards compatibility exception; use AES where supported |
+| `3DES` | Unsupported | Rejected: the prior code used DES, not 3DES |
 | `AES128` | AES-128-CFB | Recommended |
 | `AES192` | AES-192-CFB | High security |
 | `AES256` | AES-256-CFB | Highest security |
@@ -545,6 +545,20 @@ SNMPv3 passphrases must be at least 8 characters. If your network element requir
 
 4. **Use SHA256+ and AES128+** - Avoid legacy protocols (MD5, DES) when possible
 
+### Standards and Compatibility
+
+TrapNinja retains RFC 3414 USM MD5/SHA authentication and DES-CBC privacy
+support for interoperability, with runtime warnings when weak algorithms are
+used. AES-128-CFB support follows RFC 3826 and is preferred where the device
+supports it. These legacy protocol implementations are an intentional
+standards-compatibility exception to generic weak-cryptography scanner findings;
+they are not password-hashing mechanisms.
+
+The `3DES` setting is not silently treated as DES anymore. The implementation
+never performed triple-DES, so new and stored credentials using `3DES` are
+rejected with an actionable error. Reconfigure those users to the actual
+protocol supported by the device (DES or AES).
+
 5. **Rotate credentials periodically** - Update passphrases when personnel change or annually
 
 6. **Monitor credential usage** - Check logs for decryption failures that may indicate credential issues
@@ -604,4 +618,4 @@ SNMPv3 passphrases must be at least 8 characters. If your network element requir
 
 ---
 
-*TrapNinja v0.8.8 (Beta)*
+*TrapNinja v0.10.0 (Beta)*

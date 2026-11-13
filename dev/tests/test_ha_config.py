@@ -10,6 +10,7 @@ Author: TrapNinja Team
 import json
 import pytest
 from unittest.mock import patch, MagicMock
+from fixtures.secrets import new_test_secret
 
 
 class TestHAConfigDefaults:
@@ -110,9 +111,45 @@ class TestHAConfigValidation:
         with pytest.raises(ValueError, match="Invalid priority"):
             HAConfig(priority=256)
 
+    def test_validate_transport_security_requires_key_and_certificate_paths(self):
+        """Enabled HA must have complete credentials before its listener starts."""
+        from trapninja.ha.config import HAConfig
+
+        config = HAConfig(enabled=True)
+        with pytest.raises(ValueError, match="shared_secret"):
+            config.validate_transport_security()
+
+        config.shared_secret = new_test_secret()
+        with pytest.raises(ValueError, match="tls_cert_file"):
+            config.validate_transport_security()
+
+        config.tls_cert_file = "/etc/trapninja/ha-cert.pem"
+        config.tls_key_file = "/etc/trapninja/ha-key.pem"
+        config.tls_ca_file = "/etc/trapninja/ha-ca.pem"
+        config.validate_transport_security()
+
 
 class TestHAConfigSerialization:
     """Tests for HAConfig serialization."""
+
+    @pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+    def test_tls_enabled_requires_boolean(self, value):
+        """Invalid toggle types cannot accidentally select an insecure transport."""
+        from trapninja.ha.config import HAConfig
+
+        with pytest.raises(ValueError, match="tls_enabled must be a JSON boolean"):
+            HAConfig.from_dict({"tls_enabled": value})
+
+    def test_tls_disabled_requires_secret_but_not_certificates(self):
+        """Plaintext mode is explicit and never disables message authentication."""
+        from trapninja.ha.config import HAConfig
+
+        config = HAConfig(enabled=True, tls_enabled=False)
+        with pytest.raises(ValueError, match="shared_secret"):
+            config.validate_transport_security()
+        config.shared_secret = new_test_secret()
+        config.validate_transport_security()
+        assert HAConfig.from_dict(config.to_dict()).tls_enabled is False
 
     def test_to_dict(self):
         """Test to_dict returns all fields."""
@@ -217,19 +254,18 @@ class TestLoadHAConfig:
         assert config.enabled is False  # Default
         assert config.mode == "primary"  # Default
 
-    def test_load_invalid_json_returns_defaults(self, tmp_path):
-        """Test loading invalid JSON returns defaults."""
+    def test_load_invalid_json_fails_fast(self, tmp_path):
+        """Invalid HA configuration must not silently disable HA."""
         from trapninja.ha.config import load_ha_config
         
         config_file = tmp_path / "invalid.json"
         config_file.write_text("not valid json")
         
-        config = load_ha_config(str(config_file))
-        
-        assert config.enabled is False
+        with pytest.raises(ValueError, match="Invalid JSON in HA configuration"):
+            load_ha_config(str(config_file))
 
-    def test_load_invalid_values_returns_defaults(self, tmp_path):
-        """Test loading invalid values returns defaults."""
+    def test_load_invalid_values_fails_fast(self, tmp_path):
+        """Invalid HA values must not silently disable HA."""
         from trapninja.ha.config import load_ha_config
         
         config_file = tmp_path / "bad_values.json"
@@ -238,9 +274,8 @@ class TestLoadHAConfig:
             'mode': 'invalid_mode'  # Invalid
         }))
         
-        config = load_ha_config(str(config_file))
-        
-        assert config.enabled is False  # Falls back to default
+        with pytest.raises(ValueError, match="Invalid mode"):
+            load_ha_config(str(config_file))
 
 
 class TestSaveHAConfig:

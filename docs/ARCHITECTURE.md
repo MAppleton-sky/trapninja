@@ -1,7 +1,7 @@
 # TrapNinja Architecture
 
-**Version:** 0.8.8
-**Last Updated:** October 2026
+**Version:** 0.10.0
+**Last Updated:** November 2026
 
 ---
 
@@ -1330,7 +1330,9 @@ trapninja snmpv3 test-decrypt --trap-file <PATH> [--community COMMUNITY] [--conv
 ```
 
 Auth protocols: `NONE`, `MD5`, `SHA` (default), `SHA224`, `SHA256`, `SHA384`, `SHA512`.
-Privacy protocols: `NONE`, `DES`, `3DES`, `AES128` (default), `AES192`, `AES256`.
+Privacy protocols: `NONE`, `DES`, `AES128` (default), `AES192`, `AES256`.
+DES remains available for RFC 3414 interoperability; `3DES` is rejected because
+the previous implementation incorrectly used the DES cipher for that setting.
 
 ---
 

@@ -34,10 +34,19 @@ import json
 import logging
 import os
 import socket
+import ssl
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from ..transport import (
+    SequenceWindow,
+    decode_authenticated_json,
+    encode_authenticated_json,
+    receive_frame,
+    send_frame,
+)
 
 logger = logging.getLogger("trapninja")
 
@@ -81,7 +90,7 @@ class ConfigBundle:
     def _calculate_checksum(self) -> str:
         """Calculate overall checksum of all configs."""
         combined = json.dumps(self.configs, sort_keys=True)
-        return hashlib.md5(combined.encode()).hexdigest()
+        return hashlib.sha256(combined.encode()).hexdigest()
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -121,7 +130,8 @@ class ConfigSyncManager:
         instance_id: str,
         peer_host: str,
         peer_port: int,
-        on_config_changed: Optional[Callable[[], None]] = None
+        on_config_changed: Optional[Callable[[], None]] = None,
+        shared_secret: str = "",
     ):
         """
         Initialize the config sync manager.
@@ -138,6 +148,12 @@ class ConfigSyncManager:
         self.peer_host = peer_host
         self.peer_port = peer_port
         self.on_config_changed = on_config_changed
+        self._shared_secret = shared_secret
+        self._ssl_context: Optional[ssl.SSLContext] = None
+        self._tls_enabled = True
+        self._json_sequence = 0
+        self._json_sequence_lock = threading.Lock()
+        self._response_sequences = SequenceWindow()
         
         self._lock = threading.RLock()
         self._is_primary = False
@@ -163,6 +179,55 @@ class ConfigSyncManager:
         
         logger.info(f"ConfigSyncManager initialized for {instance_id[:8]}...")
         logger.info(f"Config dir: {config_dir}, Peer: {peer_host}:{peer_port}")
+
+    def configure_transport(
+        self,
+        ssl_context: Optional[ssl.SSLContext],
+        shared_secret: str,
+        tls_enabled: bool = True,
+    ) -> None:
+        """Set the authenticated peer transport before config sync starts."""
+        self._ssl_context = ssl_context
+        self._shared_secret = shared_secret
+        self._tls_enabled = tls_enabled
+
+    def _connect_peer(self) -> socket.socket:
+        if not self._shared_secret:
+            raise RuntimeError("HA config sync requires a shared secret for authentication")
+        ssl_context = self._ssl_context
+        if self._tls_enabled and ssl_context is None:
+            raise RuntimeError("HA config sync requires the authenticated TLS transport")
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(10.0)
+        try:
+            sock.connect((self.peer_host, self.peer_port))
+            if ssl_context is not None and self._tls_enabled:
+                return ssl_context.wrap_socket(
+                    sock,
+                    server_hostname=self.peer_host,
+                )
+            return sock
+        except Exception:
+            sock.close()
+            raise
+
+    def _next_json_sequence(self) -> int:
+        with self._json_sequence_lock:
+            self._json_sequence += 1
+            return self._json_sequence
+
+    def _receive_authenticated_json(self, sock: socket.socket) -> Dict[str, Any]:
+        response = decode_authenticated_json(
+            receive_frame(sock),
+            self._shared_secret,
+        )
+        if not self._response_sequences.accept(
+            response.get("sender"),
+            response.get("sequence"),
+        ):
+            raise ValueError("HA config-sync response is replayed or out of sequence")
+        return response
     
     def _calculate_local_checksum(self) -> str:
         """Calculate checksum of all local shared configs."""
@@ -173,7 +238,7 @@ class ConfigSyncManager:
                 try:
                     with open(filepath, 'r') as f:
                         content = json.load(f)
-                    file_checksum = hashlib.md5(
+                    file_checksum = hashlib.sha256(
                         json.dumps(content, sort_keys=True).encode()
                     ).hexdigest()
                     checksums.append(f"{filename}:{file_checksum}")
@@ -184,7 +249,7 @@ class ConfigSyncManager:
                 checksums.append(f"{filename}:missing")
         
         combined = "|".join(checksums)
-        return hashlib.md5(combined.encode()).hexdigest()
+        return hashlib.sha256(combined.encode()).hexdigest()
     
     def get_local_checksum(self) -> str:
         """Get the current local config checksum."""
@@ -366,28 +431,23 @@ class ConfigSyncManager:
         logger.info(f"Pulling configs from {self.peer_host}:{self.peer_port}...")
         
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(10.0)
+            sock = self._connect_peer()
             
             try:
-                sock.connect((self.peer_host, self.peer_port))
-                
                 # Send config request
                 request = {
                     'type': 'config_request',
                     'sender': self.instance_id,
+                    'sequence': self._next_json_sequence(),
                     'timestamp': time.time(),
                 }
-                sock.send(json.dumps(request).encode('utf-8'))
+                send_frame(
+                    sock,
+                    encode_authenticated_json(request, self._shared_secret),
+                )
                 
                 # Receive response
-                response_data = sock.recv(65536)
-                if not response_data:
-                    logger.warning("Empty response from peer")
-                    self._stats['pull_failures'] += 1
-                    return False
-                
-                response = json.loads(response_data.decode('utf-8'))
+                response = self._receive_authenticated_json(sock)
                 
                 if response.get('type') == 'config_response':
                     bundle = ConfigBundle.from_dict(response.get('bundle', {}))
@@ -438,39 +498,33 @@ class ConfigSyncManager:
         try:
             bundle = self._create_bundle()
             
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(10.0)
+            sock = self._connect_peer()
             
             try:
-                sock.connect((self.peer_host, self.peer_port))
-                
                 # Send config push
                 message = {
                     'type': 'config_push',
                     'sender': self.instance_id,
+                    'sequence': self._next_json_sequence(),
                     'timestamp': time.time(),
                     'bundle': bundle.to_dict(),
                 }
-                sock.send(json.dumps(message).encode('utf-8'))
+                send_frame(
+                    sock,
+                    encode_authenticated_json(message, self._shared_secret),
+                )
                 
                 # Wait for ack
-                response_data = sock.recv(4096)
-                if response_data:
-                    response = json.loads(response_data.decode('utf-8'))
-                    if response.get('success'):
-                        logger.info("Config push acknowledged by peer")
-                        self._stats['pushes_completed'] += 1
-                        self._stats['last_sync_time'] = time.time()
-                        return True
-                    else:
-                        logger.warning(f"Config push rejected: {response.get('error')}")
-                        self._stats['push_failures'] += 1
-                        return False
-                
-                # No response but no error - assume success
-                self._stats['pushes_completed'] += 1
-                self._stats['last_sync_time'] = time.time()
-                return True
+                response = self._receive_authenticated_json(sock)
+                if response.get('success'):
+                    logger.info("Config push acknowledged by peer")
+                    self._stats['pushes_completed'] += 1
+                    self._stats['last_sync_time'] = time.time()
+                    return True
+
+                logger.warning(f"Config push rejected: {response.get('error')}")
+                self._stats['push_failures'] += 1
+                return False
                 
             finally:
                 sock.close()
@@ -537,6 +591,9 @@ class ConfigSyncManager:
             # Safety check - never overwrite local-only configs
             if filename in LOCAL_ONLY_CONFIGS:
                 logger.warning(f"Refusing to sync local-only config: {filename}")
+                continue
+            if filename not in SHARED_CONFIG_FILES:
+                logger.warning(f"Refusing to sync unsupported config file: {filename}")
                 continue
             
             filepath = os.path.join(self.config_dir, filename)

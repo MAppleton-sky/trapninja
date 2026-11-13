@@ -106,7 +106,7 @@ class SNMPv3User:
         username: SNMP username
         auth_protocol: Authentication protocol (MD5, SHA, SHA224, SHA256, SHA384, SHA512)
         auth_passphrase: Authentication passphrase
-        priv_protocol: Privacy protocol (DES, 3DES, AES128, AES192, AES256)
+        priv_protocol: Privacy protocol (DES, AES128, AES192, AES256)
         priv_passphrase: Privacy passphrase
         engine_id: SNMP Engine ID (hex string)
     """
@@ -143,7 +143,13 @@ class SNMPv3User:
             return False, f"Invalid auth protocol. Must be one of: {', '.join(valid_auth)}"
         
         # Validate priv protocol
-        valid_priv = ['DES', '3DES', 'AES128', 'AES192', 'AES256', 'NONE']
+        if self.priv_protocol.upper() == '3DES':
+            return False, (
+                "3DES is not a supported SNMP USM privacy protocol; "
+                "use standards-based DES or AES"
+            )
+
+        valid_priv = ['DES', 'AES128', 'AES192', 'AES256', 'NONE']
         if self.priv_protocol.upper() not in valid_priv:
             return False, f"Invalid priv protocol. Must be one of: {', '.join(valid_priv)}"
         

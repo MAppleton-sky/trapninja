@@ -180,7 +180,7 @@ class TestSNMPv3UserValidation:
         assert "auth protocol" in error.lower()
 
     @pytest.mark.parametrize("protocol", [
-        "DES", "3DES", "AES128", "AES192", "AES256", "NONE"
+        "DES", "AES128", "AES192", "AES256", "NONE"
     ])
     def test_valid_priv_protocols(self, protocol):
         """Test validation accepts valid priv protocols."""
@@ -218,6 +218,24 @@ class TestSNMPv3UserValidation:
         
         assert is_valid is False
         assert "priv protocol" in error.lower()
+
+    def test_rejects_3des_as_unsupported_protocol(self):
+        """3DES must not be accepted when the implementation uses single DES."""
+        from trapninja.snmpv3_credentials import SNMPv3User
+
+        user = SNMPv3User(
+            username="testuser",
+            auth_protocol="SHA",
+            auth_passphrase=new_test_secret(),
+            priv_protocol="3DES",
+            priv_passphrase=new_test_secret(),
+            engine_id="80001234"
+        )
+
+        is_valid, error = user.validate()
+
+        assert is_valid is False
+        assert "3DES is not a supported SNMP USM privacy protocol" in error
 
     def test_auth_passphrase_too_short(self):
         """Test validation fails for short auth passphrase."""
