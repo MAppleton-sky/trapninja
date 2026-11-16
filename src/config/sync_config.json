@@ -1,4 +1,6 @@
 {
+  "_comment": "Legacy reference template only: current HA config sync does not load sync_config.json. In particular enabled=false here does not disable synchronization.",
+  "_startup_comment": "Config sync starts with HA when a config directory is provided. Transport security is configured in ha_config.json; timing is currently controlled by implementation defaults.",
   "enabled": false,
   "sync_on_startup": true,
   "sync_on_promotion": true,

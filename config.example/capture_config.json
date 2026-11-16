@@ -7,6 +7,10 @@
   
   "allow_parallel": false,
   "_allow_parallel_comment": "Set true for shadow/mirror mode coexistence",
+  "_startup_comment": "Daemon capture mode is selected by trapninja.json capture_mode or CLI; top-level fields here are retained by the capture compatibility helper",
+  "buffer_size_mb": 64,
+  "batch_size": 100,
+  "worker_count": 0,
   
   "fragment_reassembly": {
     "_comment": "IP fragment reassembly for SNMP traps exceeding MTU",

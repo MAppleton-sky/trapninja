@@ -23,6 +23,42 @@ TrapNinja uses JSON configuration files stored in the configuration directory. T
 | `redirected_destinations.json` | Redirection destination groups |
 | `ha_config.json` | High availability settings |
 | `cache_config.json` | Redis cache settings |
+| `capture_config.json` | Fragment reassembly at startup; other fields are retained by capture compatibility helpers |
+| `metrics_config.json` | Metrics output directory, export interval and global labels |
+| `diagnostics_config.json` | Pipeline timing diagnostics (restart required) |
+| `shadow_config.json` | Compatibility template; daemon shadow/mirror mode is selected by CLI |
+| `stats_config.json` | Legacy reference only; not read by daemon startup |
+| `sync_config.json` | Legacy reference only; not read by current HA config sync |
+
+### Shipped Defaults and Examples
+
+The source distribution includes defaults in `src/config/` and annotated
+examples in `config.example/`. Both sets must be checked when updating settings.
+They are not interchangeable deployment profiles: for example, the shipped HA
+templates retain port 8162 while the generic example uses 60006, and cache
+enablement differs. Review ports, addresses, destinations and feature enablement
+before deploying; do not overwrite existing operator configuration blindly.
+
+All HA templates expose `tls_enabled` (default `true`) and the certificate, key
+and CA paths. HA remains disabled until configured. To temporarily use
+unencrypted HA traffic, explicitly set `tls_enabled` to `false` on both peers;
+a shared secret of at least 32 UTF-8 bytes, HMAC authentication and replay
+protection remain mandatory. See [HA transport configuration](./HA.md#authenticated-ha-channel).
+
+`metrics_config.json` in `src/config/` reflects runtime defaults, including an
+empty set of global labels; the generic example demonstrates deployment-specific
+labels and a custom output directory. Both diagnostics templates retain the
+existing enabled pipeline-timing defaults.
+
+**Legacy settings are not active controls.** Current startup constructs the
+statistics collector directly instead of loading `stats_config.json`; use
+`metrics_config.json` for export scheduling and labels. Current HA config sync
+does not load `sync_config.json`, so its `enabled` field does not disable sync.
+The shadow/capture compatibility loaders retain their own settings, but daemon
+shadow/mirror mode is selected by CLI and capture mode by `trapninja.json` or CLI.
+Only the `fragment_reassembly` section of `capture_config.json` is read by the
+daemon capture initializer. These limitations are recorded in the templates;
+this template refresh does not change runtime wiring.
 
 ---
 

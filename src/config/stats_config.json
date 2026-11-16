@@ -1,4 +1,6 @@
 {
+    "_comment": "Legacy reference template only: current daemon startup does not load stats_config.json. These values do not configure the running collector.",
+    "_export_comment": "Export scheduling and labels are controlled by metrics_config.json, not export_interval here. Statistics remain local to each node.",
     "enabled": true,
     "max_ips": 10000,
     "max_oids": 5000,

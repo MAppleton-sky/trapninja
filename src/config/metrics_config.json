@@ -1,0 +1,10 @@
+{
+  "_comment": "TrapNinja metrics defaults; customize directory and global_labels for the deployment",
+  "enabled": true,
+  "directory": "/var/log/trapninja/metrics",
+  "export_interval_seconds": 60,
+  "prometheus_file": "trapninja_metrics.prom",
+  "json_file": "trapninja_metrics.json",
+  "json_enabled": true,
+  "global_labels": {}
+}

@@ -1,5 +1,6 @@
 {
   "_comment": "Capture configuration for TrapNinja",
+  "_startup_comment": "Daemon capture mode is selected by trapninja.json capture_mode or CLI; top-level fields here are retained by the capture compatibility helper. fragment_reassembly is read at daemon startup.",
   "_options": {
     "mode": ["auto", "sniff", "socket"],
     "mode_descriptions": {

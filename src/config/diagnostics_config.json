@@ -1,0 +1,8 @@
+{
+  "_comment": "Pipeline timing defaults; changes require a daemon restart",
+  "pipeline_timing": {
+    "enabled": true,
+    "ring_buffer_size": 4096,
+    "percentiles": [50, 95, 99]
+  }
+}

@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Refresh shipped HA defaults and both role examples with the TLS toggle and
+  certificate paths; update role-example deployment paths and subcommands.
+- Complete capture/cache examples and ship metrics/diagnostics files using
+  existing runtime defaults. Preserve existing deployment-specific values.
+- Label legacy stats/sync and shadow/capture compatibility settings that are
+  not read by daemon startup; document the limits without changing runtime wiring.
+
 ### Added
 
 #### Capture File Replay Engine
