@@ -8,7 +8,7 @@ TrapNinja is a **production-grade SNMP Trap Forwarder** for telecommunications i
 - **Redis 5.0.3** on production (Redis 6+ commands will fail silently at runtime)
 - **Ansible air-gapped deployment** — no pip install at runtime on production servers
 - **Config location**: `/etc/trapninja/` — **Source**: `src/` only (never deploy `dev/tests/`)
-- **Current version**: v0.10.0
+- **Current version**: v0.12.0
 - **Test suite**: ~1,830 tests across 45 modules in `dev/tests/`
 
 ---
@@ -54,14 +54,14 @@ Production runs `python3.12 -O` which removes all `assert` statements. Use expli
 
 ```python
 # WRONG — patches definition; real function still runs at call site
-@patch('trapninja.utils.resolve_oid')
+@patch('trapninja.processing.parser.extract_trap_oid_fast')
 
 # CORRECT — patches where it's imported into the calling module
-@patch('trapninja.forwarder.forwarder.resolve_oid')
+@patch('trapninja.processing.packet_handler.extract_trap_oid_fast')
 ```
 
 **10. No new legacy CLI surface by default.**
-The current v0.10.0 implementation retains hidden legacy flat-flag CLI parsing for existing automation, but all new commands and documentation must use the hierarchical subcommand interface. Do not add new legacy flags or expand the compatibility layer without an explicit migration need.
+The current v0.12.0 implementation retains hidden legacy flat-flag CLI parsing for existing automation, but all new commands and documentation must use the hierarchical subcommand interface. Do not add new legacy flags or expand the compatibility layer without an explicit migration need.
 
 ---
 
@@ -82,14 +82,19 @@ Packet Capture (eBPF primary / Scapy fallback)
     → Forwarding (UDP, retry, buffering)
     → Redis Trap Cache (replay buffer for HA failover)
 
-HA:      Primary/Secondary, sub-3-second failover, Redis shared state
+HA:      Primary/Secondary over authenticated TCP; sub-3-second failover target
 Stats:   Background timer threads ONLY — never on the forwarding thread
 CLI:     Command Registry pattern, subcommand structure (trapninja <verb> [noun])
 Metrics: Prometheus textfile collector (.prom files, atomic write)
 ```
 
 **Module layout** (`src/trapninja/`):
-`capture/` · `parser/` · `filter/` · `forwarder/` · `cache/` · `ha/` · `stats/` · `metrics/` · `cli/` · `config/`
+`core/` · `processing/` · `cache/` · `ha/` · `stats/` · `metrics/` · `cli/` · `snmpv3/`
+
+Capture also uses `network.py`/`ebpf.py`; parsing, filtering and forwarding live
+under `processing/`, and configuration is in `config.py` (not a `config/` package).
+Default HA timeout plus failover delay is about five seconds; Redis supports
+cache/replay, not native peer arbitration.
 
 ---
 
@@ -111,8 +116,9 @@ Metrics: Prometheus textfile collector (.prom files, atomic write)
 | Scapy | Lazy import only — inside function body, never at module top |
 | BCC/eBPF | Lazy import; catch ALL exceptions (not just `ImportError`) for fallback |
 | Redis client | Must work against Redis 5.0.3 semantics |
-| pysnmp | Core; always present; handles v1/v2c/v3 |
-| pycryptodome | Core; Fernet/PBKDF2 for credential storage |
+| pysnmp | Included in the production bundle; lazy ASN.1 parsing/decryption dependency |
+| cryptography | Fernet encryption and PBKDF2 for credential storage |
+| pycryptodome | SNMPv3 privacy ciphers |
 
 Heavy optional imports at module top level slow startup and break graceful fallback. Always lazy-import Scapy and BCC.
 
@@ -122,7 +128,7 @@ Heavy optional imports at module top level slow startup and break graceful fallb
 
 - Statistics are **per-node only**. No cross-node stat sync. Each server receives an independent trap feed — cross-node comparison is architecturally meaningless.
 - Baseline files live at `/etc/trapninja/baselines/` on each node independently.
-- HA peer socket is currently plain TCP (mitigated by network isolation). TLS 1.3 + HMAC hardening is on the roadmap but not yet implemented.
+- HA peer traffic uses TLS 1.3 mutual authentication by default, plus mandatory HMAC-SHA-256 and replay checks. Explicit `tls_enabled: false` retains HMAC/replay protection but removes confidentiality; both modes require a shared secret of at least 32 UTF-8 bytes.
 
 ---
 

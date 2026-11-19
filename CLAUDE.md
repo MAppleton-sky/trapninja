@@ -1,6 +1,6 @@
 # TrapNinja — Claude Code Instructions
 
-> **Version:** 0.10.0 (beta)
+> **Version:** 0.12.0 (beta)
 > **Platform:** RHEL 8/9 · Python 3.12+ · Telecom NOC environment
 > **Availability target:** 99.999% (five nines)
 
@@ -16,7 +16,7 @@ every alarm being delivered — silent trap loss is never acceptable.
 ### Technology Stack
 - **Runtime:** Python 3.12+ with `-O` optimisation flags (`python3.12 -O`)
 - **Packet capture:** eBPF (via BCC) with automatic fallback to raw sockets (Scapy)
-- **Caching / HA state:** Redis 5.0.3+ (streams-based architecture)
+- **Caching / replay tracking:** Redis 5.0.3+ (streams-based architecture); native HA peers use authenticated TCP
 - **Metrics:** Prometheus export + JSON
 - **Deployment:** Ansible + git-based workflows
 - **OS:** RHEL 8/9 (air-gapped deployments supported)
@@ -24,8 +24,8 @@ every alarm being delivered — silent trap loss is never acceptable.
 ### Project Layout
 ```
 src/trapninja/     — Main application package
-config.example/    — Example configuration files (JSON)
-config.example/    — Example / template configs
+src/config/        — Shipped default configuration files (JSON)
+config.example/    — Annotated example / template configs
 dev/tests/         — Primary test suite
 tests/unit/        — Additional unit tests
 docs/              — All documentation (authoritative)
@@ -115,6 +115,11 @@ Each module has one clear responsibility. When a module starts doing too much, p
 - Use `core/optional_modules.py` for feature availability checks.
 
 ### 4.3 HA Design (Primary / Secondary)
+These are reliability/design requirements, not current runtime guarantees.
+Native HA arbitration uses authenticated TCP heartbeat messages, not a Redis
+distributed lock. Default heartbeat timeout plus failover delay is about five
+seconds; cache availability and retention constrain replay recovery.
+
 - Sub-3-second failover target.
 - Redis-based shared state between Primary and Secondary.
 - Zero trap loss during failover — use queues and durable state.

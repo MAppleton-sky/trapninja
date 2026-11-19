@@ -1,5 +1,10 @@
 # Stats Duplicate Count & Imbalance Fix
 
+> **Historical investigation/proposal:** the original status below has not been
+> re-certified by this documentation audit. It is not a current implementation
+> guarantee. See [GRANULAR_STATS.md](../GRANULAR_STATS.md) and [METRICS.md](../METRICS.md)
+> for current operational guidance.
+
 > **Status:** Proposed — not yet implemented  
 > **Date identified:** 2026-05-15  
 > **Affected files:**

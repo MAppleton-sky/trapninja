@@ -1,6 +1,10 @@
 # TrapDojo — High Level Design: TrapNinja Load Test Rig
 
 **Status:** Draft for review (post design-review v0.2)
+
+> This is a design document, not a current CLI reference. In particular,
+> `trapninja config show --json --canonical` and prerequisites P1–P3 below
+> are proposed interfaces, not implemented TrapNinja features.
 **Version:** 0.2
 **Last Updated:** August 2026
 **Working name:** TrapDojo (placeholder — where a ninja trains; rename freely)

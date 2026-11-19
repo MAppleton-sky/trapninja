@@ -12,11 +12,14 @@ Standard metric families:
 - `trapninja_traps_received_total` — cumulative counter
 - `trapninja_traps_forwarded_total` — cumulative counter
 - `trapninja_traps_dropped_total` — cumulative counter (alert if > 0 sustained)
-- `trapninja_traps_failed_total` — cumulative counter (alert if rising)
-- `trapninja_src_ip_received_total` — per-source-IP counter
-- `trapninja_ha_role` — gauge (1 = ACTIVE, 0 = STANDBY)
+- `trapninja_processing_errors_total` — aggregate processing-error counter
+- `trapninja_src_ip_traps_total` — per-source-IP counter
+- `trapninja_ha_is_primary` — gauge (1 = PRIMARY, 0 otherwise; when HA enabled)
 - `trapninja_queue_depth` — gauge
-- `trapninja_cache_size` — gauge
+- `trapninja_cache_available` — gauge
+
+These are actual exporter names, not proposed aliases. Dedicated forward-failure
+and cache-size families are not currently exported; see [METRICS.md](../../docs/METRICS.md).
 
 ## Atomic File Writes — Mandatory
 
@@ -52,7 +55,8 @@ for family in all_families:
     write_family(f, family)
 ```
 
-Always append `\n\n` after each metric family block (required separator).
+Terminate Prometheus text output with a newline and keep metric-family blocks
+clearly separated.
 
 ## Stats Must Never Block Forwarding
 

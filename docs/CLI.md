@@ -2,7 +2,10 @@
 
 ## Overview
 
-TrapNinja provides a modern, organized command-line interface using **subcommands** for better discoverability and clearer error messages. Legacy flat-style arguments remain supported for backward compatibility.
+TrapNinja provides a hierarchical **subcommand** interface. A hidden flat-flag
+parser remains only for existing automation; this reference documents the
+hierarchical interface, which is the form to use for all new commands and
+scripts.
 
 ## Quick Start
 
@@ -11,8 +14,9 @@ TrapNinja provides a modern, organized command-line interface using **subcommand
 trapninja --help
 
 # Get help for a specific category
+trapninja config --help
 trapninja daemon --help
-trapninja filter --help
+trapninja replay --help
 
 # Common operations
 trapninja daemon start              # Start the service
@@ -20,6 +24,7 @@ trapninja daemon status             # Check service status
 trapninja filter block-ip 10.0.0.1  # Block an IP address
 trapninja ha status                 # Check HA status
 trapninja stats summary             # View statistics
+trapninja replay run ./traps.pcap --replay-dry-run
 ```
 
 ## Command Categories
@@ -27,16 +32,52 @@ trapninja stats summary             # View statistics
 | Category  | Description |
 |-----------|-------------|
 | `daemon`  | Service control (start, stop, restart, status) |
-| `config`  | View running configuration, rules, and destinations |
+| `config`  | View configuration, rules, destinations, and validate |
 | `filter`  | IP and OID blocking/redirection |
 | `ha`      | High Availability configuration |
 | `snmpv3`  | SNMPv3 credential management |
 | `cache`   | Trap caching and replay |
 | `stats`   | Granular statistics and monitoring |
-| `metrics` | Prometheus metrics configuration |
+| `metrics` | Prometheus metrics display and configuration |
 | `shadow`  | Shadow/mirror mode for testing |
 | `failover`| Failover gap detection and replay |
 | `sync`    | Configuration synchronization (HA) |
+| `replay`  | Development/test capture-file replay |
+| `capture` | Independent named passive recording (foreground) |
+
+## Capture Session Commands
+
+```bash
+trapninja capture start --name router-link-test --source 192.0.2.10 \
+  --source 198.51.100.0/28 --interface eth0 --ports 162,1162 --duration 4h
+trapninja capture list
+```
+
+`capture start` holds the terminal and prints its generated session ID to
+stderr. Use Ctrl-C, or `trapninja capture stop <session-id>` in another terminal
+under the same OS identity. Poll `trapninja capture status <session-id>` for
+completion; stop acknowledges a request, not completed finalization. Root-level
+`--json` enables structured output. For unattended capture use a managed systemd
+unit with `KillMode=control-group`; no built-in detached mode is provided.
+
+The recorder requires platform-provisioned tcpdump with ingress capture support
+and appropriate privileges. It preserves sensitive SNMP bytes without changing
+forwarding/HA. See [capture configuration and operating limits](TRAP_CAPTURE.md#phase-1-implementation-0110)
+before use.
+
+| Phase 2 command | Behavior |
+|---|---|
+| `capture show <session-id>` | Verify completed files and display source/version/OID summaries |
+| `capture export <session-id> --output <absolute-path>` | Create a private uncompressed tar; no overwriting |
+| `capture import <absolute-path>` | Validate archive and register a new local session ID |
+| `capture pin <session-id>` / `capture unpin <session-id>` | Protect/unprotect a recording from deletion/pruning |
+| `capture delete <session-id> --yes` | Explicitly delete an unpinned inactive session |
+| `capture prune` | Preview expired completed sessions; disabled by default |
+| `capture prune --apply --yes` | Explicitly delete eligible preview candidates |
+
+All commands support root-level `--json`. Archives and their parent directories
+must meet the [Phase 2 permissions, format and retention rules](TRAP_CAPTURE.md#phase-2-implementation-0120).
+Encrypted SNMPv3 OIDs remain unknown. Managed `replay session` is not implemented.
 
 ## Module Structure
 
@@ -131,8 +172,8 @@ Run in foreground for testing and debugging:
 # Basic foreground mode
 trapninja daemon foreground
 
-# With debug logging
-trapninja daemon foreground --debug
+# With debug logging (global option before the category)
+trapninja --debug daemon foreground
 
 # Shadow mode (observe only, no forwarding)
 trapninja daemon foreground --shadow-mode
@@ -151,12 +192,15 @@ trapninja daemon foreground --capture-mode sniff
 
 ```bash
 # Show current configuration
-trapninja daemon config
+trapninja config show
 
 # Show configuration as JSON
-trapninja daemon config --json
+trapninja config show --json
 
 # Validate configuration without starting
+trapninja config validate
+
+# The daemon config command also supports validation
 trapninja daemon config --validate
 
 # Show queue statistics
@@ -168,7 +212,7 @@ trapninja daemon queue-stats
 Available on `start`, `restart`, and `foreground` commands:
 
 ```bash
-trapninja daemon start --log-level DEBUG
+trapninja --debug daemon start
 trapninja daemon start --log-max-size 10M --log-backup-count 5
 trapninja daemon start --log-compress
 ```
@@ -264,7 +308,7 @@ trapninja ha --help
 ### Configuration
 
 ```bash
-# Configure as primary node
+# Configure basic HA peer settings (priority range: 0-255)
 trapninja ha configure --mode primary --peer 192.168.1.102 --priority 150
 
 # Configure as secondary node
@@ -274,6 +318,14 @@ trapninja ha configure --mode secondary --peer 192.168.1.101 --priority 100
 trapninja ha configure --mode primary --peer 192.168.1.102 \
     --peer-port 60006 --listen-port 60006
 ```
+
+`ha configure` accepts role, peer address, ports, and priority only. It does
+not configure transport credentials or certificates. When HA is enabled,
+`shared_secret` is mandatory (at least 32 UTF-8 bytes); mutual TLS is enabled
+by default and requires certificate, private-key, and CA paths in the HA
+configuration. TLS can be disabled with `tls_enabled: false`, but message
+authentication remains mandatory and the peer network must then be isolated.
+See [HA.md](HA.md) for the required configuration.
 
 ### Status and Control
 
@@ -351,8 +403,8 @@ trapninja snmpv3 test-decrypt --trap-file /tmp/trap.bin
 # Test and convert to SNMPv2c
 trapninja snmpv3 test-decrypt --trap-file /tmp/trap.bin --convert
 
-# Write output to file
-trapninja snmpv3 test-decrypt --trap-file /tmp/trap.bin --output /tmp/decrypted.bin
+# Convert and write output to file
+trapninja snmpv3 test-decrypt --trap-file ./trap.bin --convert --output ./decrypted.bin
 ```
 
 See [SNMPV3_CREDENTIALS.md](SNMPV3_CREDENTIALS.md) for complete documentation.
@@ -379,9 +431,10 @@ trapninja replay run /path/to/traps.pcap --replay-dry-run
 # Replay with original inter-packet timing
 trapninja replay run /path/to/traps.pcap --replay-realtime
 
-# Replay multiple passes
-trapninja replay run /path/to/traps.pcap --replay-count 5
 ```
+
+The current CLI performs one pass per invocation. Although the replay engine
+has an internal pass-count setting, `--replay-count` is not a parser option.
 
 ### SNMPv3 Regeneration
 
@@ -673,7 +726,7 @@ See [CONFIG_SYNC.md](CONFIG_SYNC.md) for complete documentation.
 
 ## Global Options
 
-Available on all commands:
+These are root-parser options and must precede the command category:
 
 | Option | Description |
 |--------|-------------|
@@ -685,69 +738,21 @@ Available on all commands:
 | `--yes`, `-y` | Skip confirmation prompts |
 | `--verbose` | Verbose output |
 
-Example:
+Examples:
 
 ```bash
-trapninja --config-dir /etc/trapninja daemon start --debug
+trapninja --config-dir /etc/trapninja --debug daemon start
 trapninja --json stats summary
-trapninja -y cache clear --destination default
+trapninja --yes cache clear --destination default
 ```
 
----
+The global `--json` switch is consumed only by commands that implement JSON
+output; it does not make every command emit JSON. `metrics show` also accepts
+`--json` after the subcommand and supports `--pretty`.
 
-## Legacy Commands (Backward Compatibility)
-
-The original flat-style arguments are still supported for backward compatibility with existing scripts:
-
-```bash
-# Legacy style (still works)
-trapninja --start
-trapninja --stop
-trapninja --status
-trapninja --block-ip 10.0.0.1
-trapninja --ha-status
-
-# Modern subcommand style (recommended)
-trapninja daemon start
-trapninja daemon stop
-trapninja daemon status
-trapninja filter block-ip 10.0.0.1
-trapninja ha status
-```
-
-### Migration Guide
-
-| Legacy Command | Subcommand Equivalent |
-|----------------|----------------------|
-| `--start` | `daemon start` |
-| `--stop` | `daemon stop` |
-| `--restart` | `daemon restart` |
-| `--status` | `daemon status` |
-| `--foreground` | `daemon foreground` |
-| `--show-config` | `daemon config` |
-| `--validate-config` | `daemon config --validate` |
-| `--queue-stats` | `daemon queue-stats` |
-| `--block-ip IP` | `filter block-ip IP` |
-| `--unblock-ip IP` | `filter unblock-ip IP` |
-| `--list-blocked-ips` | `filter list-blocked-ips` |
-| `--block-oid OID` | `filter block-oid OID` |
-| `--redirect-ip IP --tag TAG` | `filter redirect-ip IP --tag TAG` |
-| `--configure-ha` | `ha configure` |
-| `--ha-status` | `ha status` |
-| `--promote` | `ha promote` |
-| `--demote` | `ha demote` |
-| `--disable-ha` | `ha disable` |
-| `--snmpv3-add-user` | `snmpv3 add-user` |
-| `--snmpv3-list-users` | `snmpv3 list-users` |
-| `--snmpv3-status` | `snmpv3 status` |
-| `--cache-status` | `cache status` |
-| `--cache-query` | `cache query` |
-| `--cache-replay` | `cache replay` |
-| `--stats-summary` | `stats summary` |
-| `--stats-top-ips` | `stats top-ips` |
-| `--failover-status` | `failover status` |
-| `--ha-sync` | `sync now` |
-| `--sync-status` | `sync status` |
+The hidden legacy flat-flag parser remains only for existing automation. This
+reference intentionally provides no legacy command examples or migration
+table; use the hierarchical interface for new usage.
 
 ---
 
@@ -759,7 +764,7 @@ trapninja ha status
 from trapninja.cli.parser import create_argument_parser
 
 parser = create_argument_parser()
-args = parser.parse_args()
+args = parser.parse_args(["stats", "summary"])
 ```
 
 ### Command Execution
@@ -768,7 +773,7 @@ args = parser.parse_args()
 from trapninja.cli import create_argument_parser, execute_command
 
 parser = create_argument_parser()
-args = parser.parse_args()
+args = parser.parse_args(["stats", "summary"])
 exit_code = execute_command(args)
 ```
 
@@ -820,11 +825,11 @@ ha_commands.show_ha_status()
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | General error |
-| 2 | Invalid arguments |
-| 3 | Configuration error |
-| 4 | Permission denied |
-| 5 | Service not running |
+| 1 | Command-specific error or unsuccessful operation |
+| 2 | Invalid command-line arguments; replay also uses 2 when its safety gate blocks execution |
+
+Other nonzero values are command-specific; the CLI does not define a universal
+mapping for configuration, permission, and service-state errors.
 
 ---
 
@@ -832,7 +837,9 @@ ha_commands.show_ha_status()
 
 ### Input Validation
 
-All user input is validated before use. The `InputValidator` class checks for:
+The parser uses `InputValidator` for applicable IP, OID, tag, and port
+arguments. This helper is not a general validation layer for all CLI values or
+file paths. Its reusable string checks include:
 
 | Check | Description |
 |-------|-------------|
@@ -846,7 +853,7 @@ All user input is validated before use. The `InputValidator` class checks for:
 ### Best Practices
 
 ```python
-# CORRECT - validate before use
+# Validate values before passing them to a command function
 from trapninja.cli.validation import InputValidator
 
 validated_ip = InputValidator.validate_ip(user_input)
@@ -855,8 +862,7 @@ if validated_ip:
 else:
     print("Invalid IP address")
 
-# INCORRECT - never use raw input
-filtering_commands.block_ip(user_input)  # UNSAFE!
+# Other values and paths need checks appropriate to their use.
 ```
 
 ---
@@ -896,6 +902,5 @@ config_manager.invalidate_cache()
 
 ---
 
-**CLI Version**: 3.0.0  
-**Python Compatibility**: 3.9+  
-**Last Updated**: 2025-01-08
+**TrapNinja Version**: 0.12.0
+**Python Compatibility**: 3.12+

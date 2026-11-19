@@ -1,5 +1,9 @@
 # TrapNinja Code Review - Security Fixes Implemented
 
+> **Historical review:** findings, code snippets and verification commands below
+> describe the dated release, not a fresh security assessment of 0.10.0. Use
+> [SECURITY.md](SECURITY.md) and [CLI.md](CLI.md) for current behavior and commands.
+
 **Review Date:** December 2024 (updated February 2026)
 **Version:** 0.8.0 (Beta)
 **Status:** All HIGH and MEDIUM Priority Issues Resolved

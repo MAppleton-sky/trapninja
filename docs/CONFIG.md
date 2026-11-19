@@ -4,7 +4,7 @@
 
 TrapNinja uses JSON configuration files stored in the configuration directory. The configuration directory is determined in the following priority order:
 
-1. `TRAPNINJA_CONFIG` environment variable
+1. `TRAPNINJA_CONFIG` environment variable (when it names an existing directory)
 2. `/etc/trapninja` (standard system location)
 3. `./config` (relative to source directory, for development)
 4. `/opt/trapninja/config` (default installation location)
@@ -24,6 +24,7 @@ TrapNinja uses JSON configuration files stored in the configuration directory. T
 | `ha_config.json` | High availability settings |
 | `cache_config.json` | Redis cache settings |
 | `capture_config.json` | Fragment reassembly at startup; other fields are retained by capture compatibility helpers |
+| `capture_sessions.json` | Active limits for explicitly started independent capture sessions; never enables capture on daemon startup |
 | `metrics_config.json` | Metrics output directory, export interval and global labels |
 | `diagnostics_config.json` | Pipeline timing diagnostics (restart required) |
 | `shadow_config.json` | Compatibility template; daemon shadow/mirror mode is selected by CLI |
@@ -31,6 +32,24 @@ TrapNinja uses JSON configuration files stored in the configuration directory. T
 | `sync_config.json` | Legacy reference only; not read by current HA config sync |
 
 ### Shipped Defaults and Examples
+
+Named recording uses `capture_sessions.json`, independently loaded by capture
+commands from the selected config directory (including root `--config-dir`).
+Missing files use defaults; invalid existing files fail the command. Defaults
+are 14,400 seconds maximum, 1,073,741,824 pcap bytes and 2,147,483,648 free bytes
+reserved on disk. Metadata is additional bounded overhead. An empty
+`permitted_interfaces` list permits any concrete local interface; restrict it
+for production. Capture and metrics directories must not overlap. See
+[Phase 1 operating instructions](TRAP_CAPTURE.md#phase-1-implementation-0110).
+
+`retention_days` defaults to `0` (keep indefinitely). Integers from 1 to 36,500
+select expired completed recordings for the explicit `capture prune` command;
+there is no background deletion. Preview first, then use `--apply --yes`.
+Pins protect recordings; failed/interrupted evidence requires explicit deletion.
+Imported recordings age from their local import timestamp. Import uses the
+destination's `max_session_bytes` and `min_free_bytes`; larger source budgets
+do not bypass local limits. Archive output paths are explicit command arguments,
+not inferred from forwarding configuration. See [Phase 2 operations](TRAP_CAPTURE.md#phase-2-implementation-0120).
 
 The source distribution includes defaults in `src/config/` and annotated
 examples in `config.example/`. Both sets must be checked when updating settings.
@@ -183,13 +202,13 @@ Defines where to forward SNMP traps.
 [
   ["192.168.1.100", 162],
   ["10.0.0.50", 1162],
-  {"host": "snmp-collector.example.com", "port": 162}
+  ["192.0.2.50", 162]
 ]
 ```
 
-Each destination can be:
-- Array: `[host, port]`
-- Object: `{"host": "...", "port": 162}`
+Use two-element arrays `[IPv4_address, integer_port]`. Although validation
+accepts some additional representations, forwarding paths consume address/port
+pairs; do not rely on object/string forms or hot-path DNS resolution.
 
 ---
 
@@ -200,18 +219,20 @@ UDP ports to listen for incoming traps.
 ### Format
 
 ```json
-[162, 1162, 10162]
+[162, 1162]
 ```
 
 Default: `[162]`
 
 **Note:** Ports below 1024 require root privileges.
+Port 10162 is reserved as TrapNinja's forwarding source port and excluded from
+recapture; do not use it as an example listener port.
 
 ---
 
 ## Blocked IPs Configuration (blocked_ips.json)
 
-Source IP addresses to silently drop.
+Source IP addresses or CIDR ranges to intentionally block (counted by statistics).
 
 ### Format
 
@@ -227,7 +248,7 @@ Source IP addresses to silently drop.
 
 ## Blocked Traps Configuration (blocked_traps.json)
 
-Trap OIDs to silently drop.
+Trap OIDs to intentionally block (counted by statistics).
 
 ### Format
 
@@ -279,6 +300,9 @@ Define destination groups for redirection tags.
   ],
   "core-network": [
     ["10.100.3.200", 162]
+  ],
+  "operations": [
+    ["10.100.4.200", 162]
   ]
 }
 ```
@@ -290,15 +314,20 @@ Define destination groups for redirection tags.
 ### Show current configuration
 
 ```bash
-trapninja daemon config
-trapninja daemon config --json
+trapninja config show
+trapninja config show --json
 ```
 
 ### Validate configuration
 
 ```bash
-trapninja daemon config --validate
+trapninja config validate
 ```
+
+This command is a general preflight, not a complete transport/certificate test.
+The current validator can report HA problems as warnings and does not fully
+validate the mandatory shared secret or TLS files. HA cluster startup performs
+additional fail-fast transport validation; see [HA.md](HA.md#authenticated-ha-channel).
 
 ---
 
@@ -310,6 +339,6 @@ trapninja daemon config --validate
 
 3. **Use environment variables for deployment** - Set `TRAPNINJA_CONFIG` and `TRAPNINJA_INTERFACE` in your systemd service file for environment-specific settings.
 
-4. **Validate before deploying** - Always run `--validate-config` after making changes.
+4. **Validate before deploying** - Always run `trapninja config validate` after making changes.
 
 5. **Keep HA nodes in sync** - Use config sync or shared configuration management (Ansible, etc.) to keep Primary and Secondary configurations aligned.

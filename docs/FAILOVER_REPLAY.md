@@ -1,10 +1,15 @@
 # TrapNinja Failover Replay System
 
-The Failover Replay system ensures **zero trap loss** during HA failovers by automatically detecting gaps in trap forwarding and replaying any missed traps from the cache.
+TrapNinja has two distinct replay paths: HA promotion triggers a best-effort
+replay from the promoted node's configured cache, while the `failover` CLI
+uses a separate Redis-backed tracking manager. Neither path guarantees
+zero trap loss.
 
 ## Overview
 
-During an HA failover, there's typically a 2-5 second window where traps may not be forwarded:
+During HA promotion, traps may not be forwarded for a short interval. The
+duration depends on heartbeat and promotion settings; this timeline is
+illustrative, not a measured failover guarantee:
 
 ```
 Timeline:
@@ -18,11 +23,11 @@ Timeline:
   GAP: 0:00:05 to 0:00:09 (4 seconds of potential trap loss)
 ```
 
-The Failover Replay system solves this by:
+The HA promotion path attempts to reduce the gap by:
 
-1. **Tracking**: Recording the timestamp of the last forwarded trap in Redis
-2. **Detecting**: On failover, detecting the gap between last forwarded and now
-3. **Replaying**: Automatically replaying traps from the cache for the gap window
+1. Recording the last known peer heartbeat as the start of the gap
+2. Querying the promoted node's configured cache for the resulting time window
+3. Replaying available entries at a fixed rate
 
 ## Architecture
 
@@ -32,18 +37,18 @@ The Failover Replay system solves this by:
 │                                                                              │
 │   Primary Node                              Secondary Node                   │
 │   ┌─────────────────────────┐              ┌─────────────────────────┐      │
-│   │  1. Forward trap        │              │                         │      │
-│   │  2. Update timestamp    │─────────────►│  Redis Cache            │      │
-│   │     in Redis            │              │  ├─ Trap Streams        │      │
-│   │  3. Store in cache      │              │  └─ Last Forwarded TS   │      │
+│   │  1. Cache traps if      │              │                         │      │
+│   │     configured          │              │  Configured Cache       │      │
+│   │  2. Forward traps       │              │  └─ Trap Streams        │      │
 │   └─────────────────────────┘              └─────────────────────────┘      │
 │                                                        │                     │
 │                 Primary Fails ──────────────────────────                    │
 │                                                        ▼                     │
 │                                            ┌─────────────────────────┐      │
 │                                            │  On Become PRIMARY:     │      │
-│                                            │  1. Read last_forwarded │      │
-│                                            │  2. Detect gap          │      │
+│                                            │  1. Use last peer       │      │
+│                                            │     heartbeat as start  │      │
+│                                            │  2. Bound gap window    │      │
 │                                            │  3. Query cache         │      │
 │                                            │  4. Replay traps        │      │
 │                                            └─────────────────────────┘      │
@@ -53,9 +58,13 @@ The Failover Replay system solves this by:
 
 ## Configuration
 
-Add the `failover_replay` section to your cache configuration:
+The `failover_replay` section configures the separate CLI tracking/replay
+manager. It does **not** configure the automatic replay invoked during HA
+promotion, which uses a heartbeat-derived window, skips gaps under one
+second, caps the window at 300 seconds, and uses a fixed 2,000 traps/second
+rate.
 
-**File: `/opt/trapninja/config/cache_config.json`**
+**File: `/etc/trapninja/cache_config.json`**
 
 ```json
 {
@@ -82,7 +91,7 @@ Add the `failover_replay` section to your cache configuration:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `enabled` | `true` | Enable automatic failover replay |
+| `enabled` | `true` | Enable the CLI failover manager's replay operations |
 | `min_gap_seconds` | `1.0` | Minimum gap to trigger replay (ignore smaller gaps) |
 | `max_gap_seconds` | `300.0` | Maximum gap to replay (caps the window at 5 minutes) |
 | `replay_rate_limit` | `2000` | Traps per second during replay |
@@ -93,6 +102,11 @@ Add the `failover_replay` section to your cache configuration:
 
 ## CLI Commands
 
+These values apply to the CLI manager only; automatic HA replay does not
+consume these thresholds or rate settings. The CLI manager's timestamp
+tracker is not updated by the packet-forwarding call sites, so its status and
+gap detection must not be interpreted as a live record of forwarded traps.
+
 ### View Status
 
 ```bash
@@ -100,41 +114,14 @@ Add the `failover_replay` section to your cache configuration:
 trapninja failover status
 ```
 
-Output:
-```
-Failover Replay Status
-======================================================================
-Enabled: True
-Available: True
-Instance ID: a1b2c3d4...
-Is Primary: True
-
-Configuration:
-  Min gap threshold: 1.0s
-  Max gap duration: 300.0s
-  Replay rate limit: 2000/sec
-  Replay delay: 1.0s
-
-Tracking Status:
-  Active node: a1b2c3d4...
-  Pending updates: 0
-
-  Last Forwarded per Destination:
-  Destination                       Age     Timestamp
-  ------------------------------------------------------------
-  default                       0.3 seconds     14:32:15
-  voice_noc                     0.5 seconds     14:32:15
-  broadband_noc                 1.2 seconds     14:32:14
-
-Recent Replay History:
-  Destination          State             Sent     Failed     Duration
-  ----------------------------------------------------------------------
-  default              completed       1,234          0        12.3s
-```
+The command reports state from the CLI tracking manager. Its timestamps may
+be absent or stale because the forwarding pipeline does not currently update
+that tracker.
 
 ### Detect Gaps
 
-Preview what would be replayed if a failover happened now:
+Query the CLI tracking manager. Because it is not updated by the forwarding
+path, its output is illustrative and may be empty or stale:
 
 ```bash
 # Detect current forwarding gaps
@@ -186,7 +173,7 @@ To replay these gaps, use: trapninja failover replay
 Trigger a manual replay for detected gaps or a specific time window:
 
 ```bash
-# Auto-detect and replay gaps
+# Ask the CLI tracker to detect and replay gaps (tracking may be empty/stale)
 trapninja failover replay --destination detect
 
 # Replay specific destination and time window
@@ -196,8 +183,6 @@ trapninja failover replay --destination default \
 # Dry run to preview
 trapninja failover replay --destination detect --dry-run
 
-# Skip confirmation
-trapninja failover replay --destination detect -y
 ```
 
 ### Show Help
@@ -208,87 +193,42 @@ trapninja failover help
 
 ## How It Works
 
-### 1. Timestamp Tracking
+### CLI Tracker and Gap Detection
 
-Every time a trap is forwarded, the timestamp is recorded:
+The CLI manager can read timestamps from Redis and apply its configured
+minimum/maximum gap thresholds. Its tracker batches writes, but the
+forwarding path does not currently call `update_last_forwarded()`. Therefore
+the CLI `detect` result is not a reliable live forwarding-gap signal.
 
-```python
-# In the forwarder, after successful forward:
-failover_manager.update_last_forwarded("default", time.time())
-```
+### Automatic HA-Promotion Replay
 
-Timestamps are:
-- Stored per destination in Redis
-- Batched for performance (500ms intervals)
-- Accessible from both HA nodes
-
-### 2. Gap Detection
-
-When a node becomes PRIMARY, the manager:
-
-1. Reads `last_forwarded` timestamps from Redis
-2. Compares against current time
-3. Calculates gap duration for each destination
-4. Filters by min/max thresholds
-
-```
-Gap Detection Logic:
-  last_forwarded = Redis.get("trapninja:failover:last_forwarded:default")
-  gap = current_time - last_forwarded
-  
-  if gap < min_gap_seconds:
-    # Too small, ignore
-  elif gap > max_gap_seconds:
-    # Cap to prevent runaway replays
-    gap = max_gap_seconds
-  else:
-    # Valid gap, trigger replay
-```
-
-### 3. Automatic Replay
-
-For each detected gap:
-
-1. Query the cache for traps in the gap window
-2. Replay at configured rate limit
-3. Track progress and report results
-
-```
-Replay Process:
-  for gap in detected_gaps:
-    entries = cache.query_range(gap.destination, gap.start, gap.end)
-    for entry in entries:
-      forward(entry.payload, destinations)
-      rate_limit()
-```
+When the HA cluster promotes a secondary, `ha/cluster.py` uses the last
+peer-heartbeat time as the window start, skips windows shorter than one
+second, caps longer windows at 300 seconds, and replays cached destinations
+at 2,000 traps/second. Missing cache data, Redis errors, and replay failures
+can leave traps unrecovered.
 
 ## Integration with HA
 
 The failover replay integrates automatically with the HA cluster:
 
-```python
-# In HACluster._complete_failover():
-if self.failover_manager:
-    self.failover_manager.on_become_primary()
-```
-
-Sequence of events:
+Automatic HA-promotion sequence:
 
 1. **Normal Operation**: Primary node forwards traps, updating timestamps
 2. **Failure Detection**: Secondary detects Primary failure via heartbeat timeout
 3. **Failover Initiated**: Secondary starts promotion to PRIMARY
 4. **Failover Complete**: Secondary becomes PRIMARY, forwarding enabled
-5. **Gap Check**: Failover replay manager checks for gaps
-6. **Auto Replay**: If gaps detected, replay runs in background
-7. **Resume Normal**: New PRIMARY continues forwarding while replay completes
+5. **Gap Check**: HA cluster uses the last peer heartbeat time
+6. **Replay Attempt**: The promoted node queries its configured cache
+7. **Resume Normal**: Replay is best-effort; normal forwarding continues
 
 ## Requirements
 
-For failover replay to work:
+For the HA replay attempt to find entries:
 
-1. **Redis Caching Enabled**: Both nodes must have caching configured
-2. **Shared Redis**: Both HA nodes must use the same Redis instance
-3. **Sufficient Retention**: Cache retention >= expected failover duration
+1. Caching must be enabled and available on the promoted node.
+2. Its configured cache must contain entries for the relevant time window.
+3. Retention must cover the gap.
 
 ### Shared Redis Configuration
 
@@ -314,15 +254,17 @@ Both HA nodes should point to the same Redis server:
 
 ### Redis Memory Sizing
 
-Failover replay adds minimal Redis overhead:
+The CLI tracker adds Redis keys for explicit timestamp/heartbeat operations.
+The figures below are rough estimates, not measured capacity requirements:
 
 | Data Type | Size per Destination |
 |-----------|---------------------|
 | Last forwarded timestamp | ~100 bytes |
 | Node heartbeat | ~50 bytes |
-| Statistics | ~500 bytes |
+| Tracker fields/metadata | Workload-dependent |
 
-Total additional overhead: < 1KB per destination
+Plan for workload-dependent overhead and measure it in the target Redis
+deployment.
 
 ## Troubleshooting
 
@@ -333,14 +275,13 @@ No forwarding timestamps found in Redis
 ```
 
 **Causes:**
-- Failover tracking not enabled on the PRIMARY
-- No traps have been forwarded yet
+- The CLI tracker has not received explicit timestamp updates
 - Redis connection issues
 
 **Solutions:**
-1. Check `failover_replay.enabled` is `true`
-2. Verify Redis connectivity: `redis-cli ping`
-3. Check logs for tracking updates
+1. Verify Redis connectivity: `redis-cli ping`
+2. Do not expect live forwarding timestamps; the forwarding path does not
+   currently update the CLI tracker.
 
 ### Gap Too Large
 
@@ -389,25 +330,23 @@ redis-cli hgetall "trapninja:failover:last_forwarded:default"
 
 ## Best Practices
 
-1. **Use Shared Redis**: Both HA nodes should use the same Redis for cache and tracking
+1. **Use Shared Redis When Needed**: A shared instance provides common cache
+   visibility, but HA-promotion replay queries the promoted node's configured
+   cache and does not guarantee recovery.
 2. **Set Appropriate Thresholds**: 
    - `min_gap_seconds`: 1-2 seconds (ignore tiny gaps)
    - `max_gap_seconds`: 5 minutes (prevent runaway replays)
 3. **Match Rate Limits**: `replay_rate_limit` should match or be slightly higher than your typical trap rate
-4. **Test Before Production**: Use `trapninja failover detect` and `--dry-run` to validate
-5. **Monitor Replay History**: Check `trapninja failover status` regularly
+4. **Test Before Production**: Validate cache replay against representative
+   entries with `--dry-run`; CLI gap detection is not a live forwarding record.
+5. **Monitor CLI Tracker State**: `trapninja failover status` reports the
+   separate CLI manager, not HA-promotion replay history.
 
 ## Metrics
 
-The following metrics are available for monitoring:
-
-| Metric | Type | Description |
-|--------|------|-------------|
-| `trapninja_failover_replay_total` | Counter | Total replay operations |
-| `trapninja_failover_replay_traps_sent` | Counter | Traps sent during replay |
-| `trapninja_failover_replay_traps_failed` | Counter | Traps failed during replay |
-| `trapninja_failover_gap_seconds` | Gauge | Last detected gap duration |
-| `trapninja_failover_last_forwarded_age` | Gauge | Age of last forwarded timestamp |
+The failover replay metrics listed in earlier versions of this guide are not
+exported. The main metrics exporter provides `trapninja_ha_failover_count`;
+see [METRICS.md](METRICS.md) for the implemented metric families.
 
 ---
 

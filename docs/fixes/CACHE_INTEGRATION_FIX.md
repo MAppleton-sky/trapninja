@@ -1,5 +1,8 @@
 # Cache Integration Fix: Traps Not Being Stored
 
+> **Historical fix record:** names and snippets describe the original fault.
+> Use [CACHE.md](../CACHE.md) for current cache behavior and configuration.
+
 ## Issue
 
 The `trapninja cache status` command reported 0 entries even when traps were being received and forwarded.

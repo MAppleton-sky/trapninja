@@ -1,6 +1,10 @@
 # TrapDojo — Low Level Design: TrapNinja Load Test Rig
 
 **Status:** Draft for review (post design-review v0.2)
+
+> This is a design document, not a current CLI reference. In particular,
+> `trapninja config show --json --canonical` and prerequisites P1–P3 below
+> are proposed interfaces, not implemented TrapNinja features.
 **Version:** 0.2
 **Last Updated:** August 2026
 **Companion to:** [HighLevel-TestRig.md](HighLevel-TestRig.md)
@@ -890,7 +894,7 @@ The reporter uses `achieved_offered_rate_tps` (not `requested_rate_tps`) for bre
 
 ### 1. Listener process (`sink/listener.py`)
 
-R1: **single listener process** per bind. Multi-listener scaling is deferred (see [§Scaling](#5-scaling-r2)).
+R1: **single listener process** per bind. Multi-listener scaling is deferred (see [§Scaling](#5-scaling-r2-not-r1)).
 
 - `SO_RCVBUF` set to `scenario.sink.listeners[i].rcvbuf_bytes`; kernel-clamped value recorded in the manifest.
 - `recvmmsg` batch size = `RECVMMSG_BATCH` (default 128).

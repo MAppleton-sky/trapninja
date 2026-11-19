@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Audit current documentation against CLI parsers, command handlers, config
+  consumers and exported metrics. Correct HA security/sync guidance, stale
+  commands and API references, deployment paths and unsafe recovery examples.
+  Distinguish historical records, proposed interfaces and performance targets
+  from implemented behavior; repair documentation navigation and heading links.
 - Refresh shipped HA defaults and both role examples with the TLS toggle and
   certificate paths; update role-example deployment paths and subcommands.
 - Complete capture/cache examples and ship metrics/diagnostics files using
@@ -49,6 +54,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Supports SNMPv1, v2c, and v3 traps with version detection for statistics
 - Memory-efficient streaming via Scapy PcapReader (handles multi-GB files)
 - Documentation added: `docs/REPLAY.md`
+
+---
+
+## [0.12.0] - 2026-11-19
+
+### Added
+
+- Phase 2 named recording catalogue: `capture show` verifies recorded bytes
+  and builds bounded offline source/time/version/notification-OID summaries.
+  SNMPv1 standard/enterprise-specific OIDs and visible v2c/v3 notifications
+  are inspected without credentials; encrypted v3 and fragments remain opaque.
+- Portable private uncompressed USTAR export/import with strict schemas,
+  bounded member counts/sizes, checksum/index verification, traversal/link/
+  extension rejection, private staging and new local import IDs/provenance.
+- Local `capture pin`/`unpin`, confirmed `delete` and preview/apply `prune`.
+  `retention_days: 0` keeps recordings indefinitely by default. Pruning never
+  runs in the background and protects pins, active sessions and failed/
+  interrupted evidence; imports age from local import time.
+- Hierarchical CLI/JSON support, private archive deployment guidance and
+  focused offline workflow/malformed-input regression tests. No forwarding,
+  HA, credential-store, replay-runtime or Python-dependency changes.
+
+## [0.11.0] - 2026-11-19
+
+### Added
+
+- Phase 1 named passive recording: `capture start`, `capture stop`,
+  `capture status` and `capture list`. The foreground controller owns an
+  independent tcpdump child and never changes the forwarding pipeline or HA.
+- Validated `capture_sessions.json` defaults/examples: four-hour maximum,
+  exact 1 GiB pcap-data budget and 2 GiB free-space reserve, configurable
+  interface restrictions, private storage and atomic manifests/checksums.
+- Cooperative operator/signal stop, bounded native diagnostics, whole-record
+  pcap writes, explicit capture-loss health and independent textfile metrics.
+  SNMPv1/v2c/v3 bytes are recorded unchanged without credentials/decryption.
+- Archive management, indexing, fragment-aware replay and safe lab-profile/v3
+  regeneration remain later phases; production use requires RHEL capture/load
+  qualification and managed systemd supervision.
 
 ---
 

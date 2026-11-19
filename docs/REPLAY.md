@@ -23,8 +23,10 @@ When you replay a capture file:
 
 TrapNinja includes a safety gate that blocks replay on systems where a live daemon is running:
 
-1. The safety gate checks for the presence of `/var/run/trapninja.pid`
-2. If the PID file exists and contains a live process, replay is blocked
+1. The safety gate checks the configured PID file (default:
+   `/var/run/trapninja.pid`)
+2. If the file contains a PID for a live process, replay is blocked. This is a
+   process-existence check; it does not verify that the process is TrapNinja.
 3. A warning banner is displayed with instructions to override
 
 ### Overriding the Safety Gate
@@ -49,13 +51,13 @@ Use `tcpdump` to capture SNMP trap traffic:
 
 ```bash
 # Capture all SNMP traps on port 162
-sudo tcpdump -i eth0 -w /tmp/traps.pcap udp port 162
+sudo tcpdump -i eth0 -w ./traps.pcap udp port 162
 
 # Capture from a specific source
-sudo tcpdump -i eth0 -w /tmp/traps.pcap udp port 162 and src host 10.0.0.1
+sudo tcpdump -i eth0 -w ./traps.pcap udp port 162 and src host 10.0.0.1
 
 # Capture on multiple ports
-sudo tcpdump -i eth0 -w /tmp/traps.pcap udp port 162 or udp port 1162
+sudo tcpdump -i eth0 -w ./traps.pcap 'udp port 162 or udp port 1162'
 ```
 
 **Notes:**
@@ -85,21 +87,9 @@ trapninja replay run /path/to/traps.pcap --replay-realtime
 
 **Note:** Delays are capped at 5 seconds to avoid stalls on large gaps in the capture.
 
-### Replay multiple passes (load testing)
-
-Replay the file 3 times in succession:
-
-```bash
-trapninja replay run /path/to/traps.pcap --replay-count 3
-```
-
-### Loop indefinitely (load testing)
-
-Replay continuously until Ctrl-C:
-
-```bash
-trapninja replay run /path/to/traps.pcap --replay-count 0
-```
+The current CLI performs one pass per invocation. Although the replay engine
+has an internal pass-count setting, no pass-count option is exposed by the
+parser.
 
 ### Dry run (parse and count, do not inject)
 
@@ -122,8 +112,12 @@ trapninja replay run /path/to/traps.pcap --replay-filter-src 10.0.0.1
 Save replay statistics to a JSON file:
 
 ```bash
-trapninja replay run /path/to/traps.pcap --replay-summary-json /tmp/summary.json
+trapninja replay run /path/to/traps.pcap --replay-summary-json ./summary.json
 ```
+
+Replay logs are written beside the normal log by default. Override the replay
+log file with `--replay-log-file PATH`. Root-level `--log-file` and
+`--pid-file` options, when used, must precede `replay`.
 
 ### SNMPv3 trap regeneration
 
@@ -149,10 +143,10 @@ trapninja replay run /path/to/traps.pcap --i-know-this-is-not-production
 |--------|-------------|---------|
 | `<capture-file>` | Path to pcap/pcapng capture file (required) | — |
 | `--replay-realtime` | Honour inter-packet timestamps | Off |
-| `--replay-count N` | Number of replay passes (0 = loop forever) | 1 |
 | `--replay-filter-src IP` | Only replay packets from this source IP | None (all) |
 | `--replay-dry-run` | Parse and count but do NOT inject | Off |
 | `--replay-summary-json PATH` | Write summary to JSON file | None |
+| `--replay-log-file PATH` | Write replay log to the given path | Beside the normal log |
 | `--regenerate-v3` | Regenerate SNMPv3 traps with fresh security state | Off |
 | `--i-know-this-is-not-production` | Bypass production safety gate | Off |
 
@@ -162,7 +156,8 @@ trapninja replay run /path/to/traps.pcap --i-know-this-is-not-production
 
 During replay, metrics are written to an ephemeral Prometheus file:
 
-**Location:** `/var/log/trapninja/metrics/trapninja_replay.prom`
+**Default location:** `/var/log/trapninja/metrics/trapninja_replay.prom`.
+The metrics directory is derived from the configured normal log file.
 
 **Lifecycle:**
 - Created when replay starts
@@ -200,7 +195,9 @@ The `--regenerate-v3` flag enables regeneration of SNMPv3 traps with fresh secur
 
 ### How It Works
 
-1. SNMPv3 packets are decrypted using credentials from `/etc/trapninja/snmpv3_credentials.json`
+1. SNMPv3 packets are decrypted using credentials from
+   `<config-dir>/snmpv3_credentials.json` (production default:
+   `/etc/trapninja/snmpv3_credentials.json`)
 2. Trap data is converted to a neutral internal representation (TrapEvent)
 3. A fresh SNMPv3 packet is generated with new:
    - Message ID and Request ID
@@ -210,8 +207,8 @@ The `--regenerate-v3` flag enables regeneration of SNMPv3 traps with fresh secur
 
 ### Requirements
 
-- `pycryptodome` package installed
-- Credentials configured in `/etc/trapninja/snmpv3_credentials.json`
+- `pycryptodome` dependency available in the TrapNinja runtime
+- Credentials configured in `<config-dir>/snmpv3_credentials.json`
 - Matching engine ID and username for the traps being replayed
 
 ### Usage Examples
@@ -250,8 +247,8 @@ trapninja snmpv3 list-users
 
 When using `--regenerate-v3`, additional counters are tracked:
 
-- `v3_regenerated` — SNMPv3 traps successfully regenerated
-- `v3_regen_failed` — SNMPv3 traps that failed regeneration (missing credentials, crypto error)
+- `replay_v3_regenerated` — SNMPv3 traps successfully regenerated
+- `replay_v3_regen_failed` — SNMPv3 traps that failed regeneration (missing credentials, crypto error)
 
 These appear in the console output and JSON summary.
 
@@ -259,10 +256,10 @@ These appear in the console output and JSON summary.
 
 **"Cannot generate SNMPv3: pycryptodome not available"**
 
-Install pycryptodome:
-```bash
-pip3 install pycryptodome
-```
+For production, dependencies are provisioned by the Ansible deployment from
+its locked offline wheelhouse; do not install packages with pip on production
+servers. See [INSTALL.md](INSTALL.md). Development/recovery installation is
+described separately there.
 
 **"No credentials found for engine ID"**
 
@@ -297,11 +294,14 @@ A stale PID file may exist from a previous daemon run.
 sudo rm /var/run/trapninja.pid
 ```
 
+Only remove the PID file after verifying that its recorded process is no
+longer running; the configured PID path may differ from the default.
+
 ### Packets counted as "skipped"
 
 Packets are skipped if they:
 - Don't have IP + UDP layers (e.g., ARP, ICMP)
-- Have a destination port not in `LISTEN_PORTS` (default: 162)
+- Have a destination port not in the configured `LISTEN_PORTS`
 - Don't match the `--replay-filter-src` IP (if specified)
 
 **Solution:** Verify the capture file contains UDP port 162 traffic:
@@ -311,12 +311,9 @@ tcpdump -r /path/to/traps.pcap -n 'udp port 162' | head
 
 ### "Scapy not available" error
 
-The scapy library is required for reading pcap files.
-
-**Solution:** Install scapy:
-```bash
-pip install scapy
-```
+Scapy is required for capture-file reading. In production, use the Ansible
+deployment's preinstalled dependencies; do not run pip at runtime. See
+[INSTALL.md](INSTALL.md).
 
 ---
 
@@ -333,6 +330,7 @@ packet_queue.put_nowait({
     'src_ip': src_ip,        # str, e.g. '10.0.0.1'
     'dst_port': dst_port,    # int, e.g. 162
     'payload': payload,      # bytes, UDP payload only
+    'pre_processed': False,
 })
 ```
 

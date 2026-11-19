@@ -601,6 +601,11 @@ def _replay_run(args: Namespace) -> int:
     return replay_commands.run_replay(args)
 
 
+def _capture_command(args: Namespace) -> int:
+    from .capture_commands import execute_capture
+    return execute_capture(args)
+
+
 # =============================================================================
 # SUBCOMMAND REGISTRY
 # =============================================================================
@@ -610,6 +615,18 @@ def _replay_run(args: Namespace) -> int:
 # =============================================================================
 
 SUBCOMMANDS: Dict[Tuple[str, str], CommandDef] = {
+    # ----- independent passive recording -----
+    ('capture', 'start'):        CommandDef(_capture_command),
+    ('capture', 'stop'):         CommandDef(_capture_command),
+    ('capture', 'status'):       CommandDef(_capture_command),
+    ('capture', 'list'):         CommandDef(_capture_command),
+    ('capture', 'show'):         CommandDef(_capture_command),
+    ('capture', 'export'):       CommandDef(_capture_command),
+    ('capture', 'import'):       CommandDef(_capture_command),
+    ('capture', 'delete'):       CommandDef(_capture_command),
+    ('capture', 'pin'):          CommandDef(_capture_command),
+    ('capture', 'unpin'):        CommandDef(_capture_command),
+    ('capture', 'prune'):        CommandDef(_capture_command),
     # ----- daemon -----
     ('daemon', 'start'):         CommandDef(_daemon_start),
     ('daemon', 'stop'):          CommandDef(_daemon_stop),

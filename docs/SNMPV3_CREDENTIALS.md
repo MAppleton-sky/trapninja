@@ -1,6 +1,6 @@
 # TrapNinja SNMPv3 Credentials Guide
 
-**Version 0.10.0 (Beta)**
+**Version 0.12.0 (Beta)**
 
 Complete guide to managing SNMPv3 user credentials for trap decryption.
 
@@ -20,24 +20,10 @@ The SNMPv3 security model uses three key elements:
 
 ## Prerequisites
 
-SNMPv3 functionality requires several Python packages:
-
-```bash
-# Required for credential storage (encrypted at rest)
-pip3 install --break-system-packages cryptography
-
-# Required for trap decryption
-pip3 install --break-system-packages pysnmp pyasn1
-
-# Required for AES/DES decryption of encrypted payloads
-pip3 install --break-system-packages pycryptodome
-```
-
-Or install all at once:
-
-```bash
-pip3 install --break-system-packages cryptography pysnmp pyasn1 pycryptodome
-```
+SNMPv3 depends on the application's locked runtime packages. In production,
+Ansible deploys the prebuilt, checksummed offline wheelhouse; **do not run pip
+or install packages at runtime on production servers**. Development or manual
+recovery installation instructions are in [INSTALL.md](INSTALL.md).
 
 Verify dependencies are installed:
 
@@ -58,7 +44,16 @@ If dependencies are missing, you'll see:
 
 TrapNinja encrypts SNMPv3 credentials at rest using Fernet symmetric encryption. The encryption key is derived from the Engine ID using PBKDF2-HMAC-SHA256 with 600,000 iterations, following the OWASP 2023 recommendation. Credentials can only be decrypted when the correct Engine ID is known.
 
-Credentials are stored in `config/snmpv3_credentials.json` with restrictive file permissions (0600 - owner read/write only). Passphrases are never stored in plaintext.
+Credentials are stored in
+`<config-dir>/snmpv3_credentials.json` (production default:
+`/etc/trapninja/snmpv3_credentials.json`). On save, the file is set to mode
+`0600`. Passphrases are stored as Fernet-encrypted data, not plaintext.
+
+The current key derivation uses the Engine ID as its password material and a
+deterministic salt derived from that same ID. An Engine ID is not a secret;
+the encryption should not be treated as protection against an attacker who
+can read the credentials file and knows the Engine ID. Protect the file and
+its containing host with filesystem permissions and service-account controls.
 
 ---
 
@@ -102,11 +97,9 @@ trapninja snmpv3 add-user \
     --priv-passphrase "MyPrivPassword456"
 ```
 
-Clear shell history after use:
-
-```bash
-history -c
-```
+Prefer interactive prompts for manual operations. Shell history cleanup does
+not remove exposure through process listings, audit records, or copied command
+text.
 
 ### From Environment Variables
 
@@ -297,10 +290,9 @@ Remove user 'cisco_user' for engine '80001f888056565656565656'? (yes/no): yes
 Skip confirmation with `-y`:
 
 ```bash
-trapninja snmpv3 remove-user \
+trapninja --yes snmpv3 remove-user \
     --engine-id 80001f888056565656565656 \
-    --username cisco_user \
-    -y
+    --username cisco_user
 ```
 
 ---
@@ -526,7 +518,7 @@ Different Engine IDs may be seen when:
 Use verbose logging to see actual Engine IDs:
 
 ```bash
-trapninja daemon foreground --debug 2>&1 | grep "Engine ID"
+trapninja --debug daemon foreground 2>&1 | grep "Engine ID"
 ```
 
 ### Password Policy Issues
@@ -554,10 +546,11 @@ supports it. These legacy protocol implementations are an intentional
 standards-compatibility exception to generic weak-cryptography scanner findings;
 they are not password-hashing mechanisms.
 
-The `3DES` setting is not silently treated as DES anymore. The implementation
-never performed triple-DES, so new and stored credentials using `3DES` are
-rejected with an actionable error. Reconfigure those users to the actual
-protocol supported by the device (DES or AES).
+The `3DES` setting is not silently treated as DES. The implementation never
+performed triple-DES: new credential entries using `3DES` are rejected, and
+an existing record containing that value cannot be used for decryption or
+generation. Reconfigure the user with the actual protocol supported by the
+device (DES or AES).
 
 5. **Rotate credentials periodically** - Update passphrases when personnel change or annually
 
@@ -595,7 +588,7 @@ protocol supported by the device (DES or AES).
 |--------|----------|-------------|
 | `--username` | Yes | SNMP username |
 | `--engine-id` | Yes | Engine ID |
-| `-y`, `--yes` | No | Skip confirmation prompt |
+| `-y`, `--yes` | No | Global option; place before `snmpv3` to skip confirmation |
 
 ### Test Decrypt Options
 
@@ -604,6 +597,8 @@ protocol supported by the device (DES or AES).
 | `--trap-file` | Yes | Path to captured trap file |
 | `--engine-id` | No | Engine ID (extracted from trap if not given) |
 | `--verbose` | No | Show detailed varbind information |
+| `--packet-index N` | No | For pcap input, select one packet (zero-based; default: 0) |
+| `--all-packets` | No | For pcap input, attempt decryption on each trap packet |
 | `--convert` | No | Also test conversion to SNMPv2c |
 | `--community` | No | Community string for conversion (default: public) |
 | `--output` | No | Save converted trap to file |

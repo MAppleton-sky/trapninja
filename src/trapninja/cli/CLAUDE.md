@@ -1,6 +1,6 @@
 # CLI Module — Scoped Rules
 
-> Read `../../CLAUDE.md` for project-wide rules. This file adds **CLI-specific constraints**.
+> Read `../../../CLAUDE.md` for project-wide rules. This file adds **CLI-specific constraints**.
 
 ## CLI Design Principles
 
@@ -8,20 +8,30 @@ The CLI is the primary operational interface for NOC staff and automation toolin
 It must be discoverable, consistent, and produce clear output under all conditions.
 
 ### Subcommand Structure (Enforced)
-All commands follow the pattern: `trapninja <group> <action> [options]`
+New documented commands follow the pattern: `trapninja <group> <action> [options]`.
+Global options such as `--debug`, `--json`, and `--yes` precede the command
+group (for example, `trapninja --debug daemon foreground`).
 
 | Group | Actions |
 |-------|---------|
-| `config` | `show`, `reload`, `validate`, `set`, `diff` |
-| `stats` | `show`, `reset`, `export` |
-| `ha` | `status`, `promote`, `demote`, `sync` |
-| `cache` | `status`, `flush`, `replay` |
-| `daemon` | `start`, `stop`, `restart`, `status` |
-| `metrics` | `show`, `export` |
-| `filtering` | `show`, `test`, `reload` |
-| `failover` | `status`, `trigger`, `cancel` |
+| `config` | `show`, `destinations`, `blocked-ips`, `blocked-oids`, `redirected-ips`, `redirected-oids`, `redirect-dests`, `listen-ports`, `validate` |
+| `stats` | `summary`, `top-ips`, `top-oids`, `ip`, `oid`, `destinations`, `dashboard`, `export`, `reset`, `debug` |
+| `ha` | `configure`, `status`, `promote`, `demote`, `force-failover`, `disable` |
+| `cache` | `status`, `query`, `replay`, `clear`, `trim` |
+| `daemon` | `start`, `stop`, `restart`, `status`, `foreground`, `config`, `queue-stats` |
+| `metrics` | `show`, `config`, `set-dir`, `add-label`, `remove-label`, `set-interval` |
+| `filter` | `block-ip`, `unblock-ip`, `list-blocked-ips`, `block-oid`, `unblock-oid`, `list-blocked-oids`, `redirect-ip`, `unredirect-ip`, `list-redirected-ips`, `redirect-oid`, `unredirect-oid`, `list-redirected-oids`, `add-redirect-dest`, `remove-redirect-dest`, `list-redirect-dests` |
+| `snmpv3` | `add-user`, `remove-user`, `list-users`, `show-user`, `status`, `test-decrypt` |
+| `shadow` | `status`, `export` |
+| `failover` | `status`, `detect`, `replay` |
+| `sync` | `now`, `status` |
+| `replay` | `run` |
+| `capture` | `start`, `stop`, `status`, `list`, `show`, `export`, `import`, `pin`, `unpin`, `delete`, `prune` (independent recording/catalogue) |
 
-**No flat/legacy argument style.** The subcommand structure is canonical.
+The parser also registers a `help` action within command groups. A hidden flat-flag
+compatibility parser remains for existing automation; do not extend it without an
+explicit migration need. New commands and documentation must use the hierarchical
+subcommand interface.
 
 ### Command Registry Pattern
 - All commands registered via `registry.py` — no direct conditional dispatch in `parser.py`.
@@ -30,10 +40,12 @@ All commands follow the pattern: `trapninja <group> <action> [options]`
 
 ### Output Formatting Rules
 - Default output: human-readable tables / key-value for NOC operators.
-- `--json` flag: machine-readable JSON for all status commands (for automation/monitoring).
-- `--quiet` flag: suppress decorative output, return only essential data.
-- Errors to stderr, data to stdout — always.
-- Exit codes: 0 = success, 1 = operational error, 2 = usage/argument error, 3 = connection error.
+- `--json` is a root-level option, but JSON output is handler-specific; it is not
+  implemented uniformly for every command. Some commands also define their own
+  JSON option.
+- There is no `--quiet` option in the current parser.
+- Do not assume a universal output stream or exit-code mapping: parser usage
+  errors exit with code 2, while handler output and return codes are command-specific.
 
 ### Error Messages
 Format: `ERROR [<component>]: <what failed>. <why it failed>. <what to do>.`

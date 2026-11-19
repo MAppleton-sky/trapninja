@@ -1,5 +1,8 @@
 # TrapNinja Code Review: Duplication, Bloat & Maintainability Analysis
 
+> **Historical analysis:** this dated plan is not the current backlog or CLI/API
+> reference. See [ARCHITECTURE.md](../ARCHITECTURE.md) and [CLI_MODULE.md](../CLI_MODULE.md).
+
 **Date:** 2026-02-10  
 **Repository:** `/Users/man78/GitHub/trapninja`  
 **Version:** 0.7.16 Beta  

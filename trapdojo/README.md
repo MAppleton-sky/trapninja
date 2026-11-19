@@ -46,11 +46,16 @@ Two independent products, one repository (for now):
 - **TrapNinja** lives at the top level (`src/trapninja/`, top-level `docs/`, top-level `dev/tests/`, etc.). It is the **System Under Test** (SUT) from TrapDojo's perspective.
 - **TrapDojo** lives entirely under this `trapdojo/` directory. It is the **rig**. It never modifies or runs on TrapNinja hosts.
 
-The two projects share nothing at the code level. TrapDojo consumes TrapNinja's public surface only — the CLI (`trapninja metrics show --json`, `trapninja config show --json --canonical`), the Prometheus `.prom` files, and a small whitelist of SSH-invoked actions.
+The two projects share nothing at the code level. TrapDojo is designed to consume
+TrapNinja's public surface only: the CLI, Prometheus `.prom` files and a small
+whitelist of SSH-invoked actions. `trapninja metrics show --json` exists today;
+the proposed `trapninja config show --json --canonical` interface does not.
 
 ## TrapNinja prerequisites
 
-Three small additions to TrapNinja must land before TrapDojo's R2 phase begins. Full detail in the [LLD § SUT Counter Uncertainty Handling](docs/LowLevel-TestRig.md#sut-counter-uncertainty-handling); summary:
+These are design prerequisites, not implemented TrapNinja interfaces. Three
+additions to TrapNinja must land before TrapDojo's R2 phase begins. Full detail
+in the [LLD § SUT Counter Uncertainty Handling](docs/LowLevel-TestRig.md#sut-counter-uncertainty-handling); summary:
 
 - **P1** `trapninja_process_start_tai_ns` gauge
 - **P2** `trapninja_metrics_snapshot_id` counter

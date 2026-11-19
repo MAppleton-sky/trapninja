@@ -1,5 +1,8 @@
 # TrapNinja Phase 2 Legacy Code Review
 
+> **Historical review:** this is a dated implementation record, not a current
+> work plan. See [ARCHITECTURE.md](../ARCHITECTURE.md) for current structure.
+
 **Date:** 2025-01-30  
 **Version:** 0.7.16 Beta  
 **Status:** ✅ IMPLEMENTED

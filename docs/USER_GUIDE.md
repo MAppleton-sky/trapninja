@@ -1,6 +1,6 @@
 # TrapNinja User Guide
 
-**Version 0.10.0**
+**Version 0.12.0**
 
 A high-performance SNMP trap forwarder for telecommunications environments.
 
@@ -8,15 +8,16 @@ A high-performance SNMP trap forwarder for telecommunications environments.
 
 ## Command Syntax
 
-Throughout this guide, TrapNinja is invoked using:
+Use the installed TrapNinja entry point for operator commands:
 
 ```bash
-python3.12 -O trapninja.py <subcommand> [options]
+trapninja <category> <command> [options]
 ```
 
-The `-O` flag enables Python optimizations for better performance.
-
-**CLI v3.0.0 Note:** TrapNinja now uses a modern subcommand-based interface (e.g., `daemon start` instead of `--start`). Legacy flat-style arguments are still supported for backward compatibility.
+Production binaries and dependencies are deployed by Ansible from the
+air-gapped, locked wheelhouse; do not install packages with pip on production
+servers. See [INSTALL.md](INSTALL.md). New scripts and procedures should use
+the hierarchical subcommand interface.
 
 ---
 
@@ -41,8 +42,8 @@ trapninja daemon stop
 # Send a test trap
 snmptrap -v 2c -c public localhost:162 "" .1.3.6.1.6.3.1.1.5.1
 
-# Check it was processed
-trapninja daemon status | grep received
+# Check current statistics
+trapninja stats summary
 ```
 
 ---
@@ -58,7 +59,7 @@ trapninja daemon status | grep received
 | `daemon restart` | Stop then start |
 | `daemon status` | Show service status and statistics |
 | `daemon foreground` | Run in foreground (for debugging) |
-| `daemon foreground --debug` | Run with verbose debug logging |
+| `--debug daemon foreground` | Run with verbose debug logging (global option precedes the command) |
 
 ### Shadow/Parallel Mode (Testing)
 
@@ -78,7 +79,7 @@ trapninja daemon start --shadow-mode
 trapninja daemon start --mirror-mode
 
 # Foreground testing with debug output
-trapninja daemon foreground --shadow-mode --debug
+trapninja --debug daemon foreground --shadow-mode
 ```
 
 See [SHADOW_MODE.md](SHADOW_MODE.md) for detailed documentation.
@@ -144,9 +145,12 @@ trapninja filter list-blocked-oids
 trapninja filter unblock-oid 1.3.6.1.4.1.8072.2.3.0.1
 ```
 
-### Changes Apply Immediately
+### Configuration Reload
 
-Filtering changes take effect immediately without restart.
+Filter files are checked on the configured reload interval
+(`config_check_interval`, 60 seconds by default). A CLI change is written
+immediately, but the running service may take up to that interval to load it.
+Manual JSON edits follow the same reload behavior.
 
 ---
 
@@ -177,7 +181,8 @@ Redirection allows you to route specific traps to different destinations based o
 
 ### Configuration Files
 
-Redirection uses three configuration files in the `config/` directory:
+Redirection uses three JSON configuration files in the active configuration
+directory (in production, `/etc/trapninja/`):
 
 | File | Purpose |
 |------|--------|
@@ -187,7 +192,7 @@ Redirection uses three configuration files in the `config/` directory:
 
 ### Step 1: Define Destination Groups
 
-Edit `config/redirected_destinations.json` to define where redirected traps should go:
+Edit `redirected_destinations.json` in the active configuration directory to define where redirected traps should go:
 
 ```json
 {
@@ -209,7 +214,7 @@ Each tag (e.g., "security") maps to a list of `["ip", port]` destinations.
 
 ### Step 2: Create IP-Based Redirections
 
-Edit `config/redirected_ips.json` to redirect all traps from specific IPs:
+Edit `redirected_ips.json` in the active configuration directory to redirect all traps from specific IPs:
 
 ```json
 [
@@ -225,7 +230,7 @@ Format: `["source_ip", "destination_tag"]`
 
 ### Step 3: Create OID-Based Redirections
 
-Edit `config/redirected_oids.json` to redirect specific trap types:
+Edit `redirected_oids.json` in the active configuration directory to redirect specific trap types:
 
 ```json
 [
@@ -256,7 +261,7 @@ If both an IP rule and OID rule could match:
 
 **Scenario:** Route security traps to SOC, config changes to change management.
 
-`config/redirected_destinations.json`:
+`redirected_destinations.json`:
 ```json
 {
   "soc": [
@@ -268,7 +273,7 @@ If both an IP rule and OID rule could match:
 }
 ```
 
-`config/redirected_ips.json`:
+`redirected_ips.json`:
 ```json
 [
   ["10.1.1.1", "soc"],
@@ -276,7 +281,7 @@ If both an IP rule and OID rule could match:
 ]
 ```
 
-`config/redirected_oids.json`:
+`redirected_oids.json`:
 ```json
 [
   ["1.3.6.1.6.3.1.1.5.5", "soc"],
@@ -303,7 +308,9 @@ grep -i redirect /var/log/trapninja/trapninja.log | tail -10
 
 ### Configuration Reload
 
-Redirection configuration is checked periodically (every 60 seconds by default). Changes will take effect automatically without restart.
+Redirection configuration is checked on the configured reload interval
+(`config_check_interval`, 60 seconds by default). Changes are loaded
+automatically without restart.
 
 To force an immediate reload, restart the service:
 ```bash
@@ -313,7 +320,7 @@ trapninja daemon restart
 ### Troubleshooting Redirection
 
 **Traps not being redirected:**
-1. Verify JSON syntax is valid: `python3 -m json.tool config/redirected_ips.json`
+1. Verify JSON syntax is valid: `python3 -m json.tool /etc/trapninja/redirected_ips.json`
 2. Check that the destination tag exists in `redirected_destinations.json`
 3. Verify IP/OID format is correct (no typos)
 4. Check logs: `grep -i redirect /var/log/trapninja/trapninja.log`
@@ -327,7 +334,18 @@ trapninja daemon restart
 
 ## High Availability
 
-TrapNinja supports Primary/Secondary clustering for 99.999% availability.
+TrapNinja supports Primary/Secondary clustering. Availability and failover
+timing depend on the deployment and network; the CLI does not guarantee an
+availability SLA.
+
+HA transport requirements: when HA is enabled, `shared_secret` is mandatory
+and must contain at least 32 UTF-8 bytes. Mutual TLS is enabled by default
+(`tls_enabled: true`) and requires certificate, private-key, and CA paths.
+TLS can be disabled explicitly, but the shared secret and authenticated
+messages remain mandatory; unencrypted HA traffic should only use an isolated
+management network. `trapninja ha configure` sets basic role/peer options but
+does not provision the secret or TLS paths. Configure these in the HA
+configuration before starting HA; see [HA.md](HA.md).
 
 ### HA Status
 
@@ -376,7 +394,9 @@ trapninja ha demote
 
 ### Emergency Failover
 
-If PRIMARY fails unexpectedly, SECONDARY auto-promotes within 3-5 seconds.
+If the PRIMARY fails, failover timing depends on the configured heartbeat
+interval, timeout, failover delay, and peer connectivity. Do not treat a
+specific time as a guarantee.
 
 To force immediate failover:
 ```bash
@@ -430,7 +450,7 @@ trapninja stats top-oids --sort rate
 ### Investigate Specific Source
 
 ```bash
-trapninja stats ip-details --ip 10.0.0.1
+trapninja stats ip 10.0.0.1
 ```
 
 Shows:
@@ -442,7 +462,7 @@ Shows:
 ### Investigate Specific OID
 
 ```bash
-trapninja stats oid-details --oid 1.3.6.1.4.1.9.9.41.2.0.1
+trapninja stats oid 1.3.6.1.4.1.9.9.41.2.0.1
 ```
 
 Shows:
@@ -460,10 +480,10 @@ trapninja stats destinations
 
 ```bash
 # JSON export
-trapninja stats export --format json --output /tmp/stats.json
+trapninja stats export -f json -o ./stats.json
 
 # Prometheus format
-trapninja stats export --format prometheus --output /tmp/stats.prom
+trapninja stats export -f prometheus -o ./stats.prom
 ```
 
 ### Statistics Options Reference
@@ -471,10 +491,10 @@ trapninja stats export --format prometheus --output /tmp/stats.prom
 | Option | Description |
 |--------|-------------|
 | `--count N` | Number of items to show (default: 10) |
-| `--sort TYPE` | Sort by: `total`, `rate`, `blocked`, `recent` |
-| `--format FMT` | Export format: `json`, `prometheus` |
-| `--json` | Output as JSON |
-| `--pretty` | Pretty print JSON |
+| `--sort TYPE` | Sort by: `total`, `rate`, `peak`, `blocked`, `recent` |
+| `-f`, `--format FMT` | Export format: `json`, `prometheus` |
+| `-o PATH` | Export output file |
+| `--json` | Global option (before `stats`); supported by stats handlers |
 
 See [GRANULAR_STATS.md](GRANULAR_STATS.md) for all options.
 
@@ -499,7 +519,7 @@ Shows:
 
 ```bash
 # Query default destination, last 2 hours
-trapninja cache query --destination default
+trapninja cache query --destination default --from "-2h" --to now
 
 # Specific time window
 trapninja cache query --destination default --from "14:30" --to "15:45"
@@ -522,8 +542,8 @@ trapninja cache replay --destination default \
     --from "14:30" --to "15:45" --rate-limit 1000
 
 # Skip confirmation prompt
-trapninja cache replay --destination default \
-    --from "14:30" --to "15:45" -y
+trapninja --yes cache replay --destination default \
+    --from "14:30" --to "15:45"
 ```
 
 ### Clear Cache
@@ -533,7 +553,7 @@ trapninja cache replay --destination default \
 trapninja cache clear --destination default
 
 # Clear all
-trapninja cache clear -y
+trapninja --yes cache clear
 ```
 
 See [CACHE.md](CACHE.md) for Redis setup and configuration.
@@ -595,7 +615,7 @@ trapninja snmpv3 list-users
 ### Remove User
 
 ```bash
-trapninja snmpv3 remove-user \
+trapninja --yes snmpv3 remove-user \
     --engine-id 80001f888056565656565656 \
     --username myuser
 ```
@@ -606,7 +626,9 @@ See [SNMPV3_CREDENTIALS.md](SNMPV3_CREDENTIALS.md) for complete documentation in
 
 ## Configuration Files
 
-All configuration files are in the `config/` directory.
+The active configuration directory is selected by `TRAPNINJA_CONFIG`; absent
+that variable, production deployments use `/etc/trapninja/`. Development
+fallbacks may use a repository-local `config/` directory.
 
 | File | Purpose |
 |------|---------|
@@ -620,11 +642,17 @@ All configuration files are in the `config/` directory.
 | `redirected_destinations.json` | Redirect destination groups |
 | `ha_config.json` | High Availability settings |
 | `cache_config.json` | Redis cache settings |
-| `stats_config.json` | Granular statistics settings |
+| `snmpv3_credentials.json` | Encrypted SNMPv3 credentials |
+
+`stats_config.json` and `sync_config.json` are legacy filenames and are not
+loaded as runtime settings. Granular statistics are initialized by the
+running collector, and HA config synchronization uses built-in behavior.
+`capture_config.json` is read for IP fragment-reassembly settings; it does not
+replace `trapninja.json` or daemon CLI options for capture mode.
 
 ### Destinations
 
-Edit `config/destinations.json`:
+Edit `destinations.json` in the active configuration directory:
 ```json
 [
   ["10.234.33.20", 162],
@@ -634,16 +662,18 @@ Edit `config/destinations.json`:
 
 Format: `["ip_address", port]`
 
-Restart required after editing.
+The running daemon reloads this file periodically; check its logs to confirm
+that updated destinations were loaded.
 
 ### Listen Ports
 
-Edit `config/listen_ports.json`:
+Edit `listen_ports.json` in the active configuration directory:
 ```json
 [162, 6667]
 ```
 
-Restart required after editing.
+The running daemon reloads this file periodically and restarts its UDP
+listeners when the configured ports change.
 
 ---
 
@@ -656,7 +686,7 @@ Restart required after editing.
 netstat -ulnp | grep 162
 
 # Run in foreground for errors
-trapninja daemon foreground --debug
+trapninja --debug daemon foreground
 ```
 
 ### No Traps Received
@@ -676,7 +706,7 @@ firewall-cmd --list-ports | grep 162
 trapninja ha status | grep Forwarding
 
 # Check destinations configured
-cat config/destinations.json
+trapninja config destinations
 
 # Check if source is blocked
 trapninja filter list-blocked-ips
@@ -688,15 +718,15 @@ trapninja filter list-blocked-ips
 # Check capture mode
 trapninja daemon status | grep -i capture
 
-# Enable eBPF (requires root and BCC)
-sudo trapninja daemon start
+# Start with debug output (global option before the category)
+sudo trapninja --debug daemon start
 ```
 
 ### HA Issues
 
 ```bash
-# Check peer connectivity
-nc -vzu <peer_ip> 5000
+# Check TCP peer connectivity (default HA port is 60006)
+nc -vz <peer_ip> 60006
 
 # Check HA logs
 grep "HA:" /var/log/trapninja/trapninja.log | tail -20

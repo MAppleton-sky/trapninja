@@ -4,6 +4,12 @@
 
 This guide covers common issues encountered with TrapNinja and their solutions. Issues are organized by symptom for easy navigation.
 
+Use the configuration and metrics directories selected for your deployment;
+examples use `/etc/trapninja/` and `/var/log/trapninja/metrics/`.
+Sections explicitly marked with old fixed versions are historical context,
+not evidence that the same cause applies to a current incident. Tools under
+`dev/` run from a development checkout; they are not deployed to production.
+
 ## Quick Diagnostics
 
 ```bash
@@ -11,7 +17,7 @@ This guide covers common issues encountered with TrapNinja and their solutions. 
 trapninja daemon status
 
 # Run in foreground with debug logging
-trapninja daemon foreground --debug
+trapninja --debug daemon foreground
 
 # Check log file
 tail -f /var/log/trapninja/trapninja.log
@@ -78,7 +84,7 @@ trapninja daemon start
 
 3. **Old socket file lingering**:
    ```bash
-   # Remove stale socket
+   # Only after confirming the daemon is stopped; do not unlink a live socket
    rm -f /tmp/trapninja_control.sock
    trapninja daemon start
    ```
@@ -89,7 +95,7 @@ trapninja daemon start
 tail -50 /var/log/trapninja/trapninja.log
 
 # Run in foreground to see all output
-trapninja daemon foreground --debug
+trapninja --debug daemon foreground
 ```
 
 ### Symptom: "stale PID file" on Status Check
@@ -139,7 +145,7 @@ BPF Filter: "udp dst port 162 and not udp src port 10162"
 **Verification**:
 ```bash
 # Check the constant is set correctly
-grep -r "FORWARD_SOURCE_PORT" trapninja/core/constants.py
+grep "FORWARD_SOURCE_PORT" /opt/trapninja/trapninja/core/constants.py
 # Should show: FORWARD_SOURCE_PORT = 10162
 ```
 
@@ -158,7 +164,7 @@ This happened when `load_config()` auto-started UDP listeners before capture mod
 ```bash
 # In foreground mode, check logs for:
 # "NOTE: UDP socket listeners are DISABLED in sniff mode"
-trapninja daemon foreground --debug 2>&1 | grep -i "listener\|sniff\|capture"
+trapninja --debug daemon foreground 2>&1 | grep -i "listener\|sniff\|capture"
 ```
 
 ### Verification After Fix
@@ -166,7 +172,8 @@ trapninja daemon foreground --debug 2>&1 | grep -i "listener\|sniff\|capture"
 Use the trap tracker to verify correct ratio:
 
 ```bash
-./snmp_trap_tracker.sh -l <server_ip> -f <destination_ip>
+# From a development checkout (not the deployed application directory)
+sudo bash dev/tools/snmp_trap_tracker.sh -l <server_ip> -f <destination_ip>
 
 # Send test traps
 snmptrap -v 2c -c public <server_ip>:162 "" .1.3.6.1.6.3.1.1.5.1
@@ -372,9 +379,8 @@ If tcpdump captures all egress: 65 + 650 = massive volume
 
 Run this on your server:
 ```bash
-# Download and run diagnostic
-cd /opt/trapninja/dev/tools
-sudo bash quick_packet_diagnostic.sh 1.2.3.4
+# From a development checkout; dev/tools is not deployed
+sudo bash dev/tools/quick_packet_diagnostic.sh 1.2.3.4
 ```
 
 Or manually:
@@ -459,7 +465,10 @@ sudo bash dev/tools/quick_packet_diagnostic.sh 1.2.3.4
 
 ### tcpdump Diagnostics With Spoofed Traffic
 
-When **source IP spoofing** is enabled (Samplicator `-S` flag, `spoof` config directive, or TrapNinja's `preserve_source` option), standard ingress/egress filtering breaks down because both directions have the same source IP.
+When **source IP preservation** is active (for example Samplicator `-S`, or
+TrapNinja's raw forwarding path), standard ingress/egress source-IP filtering
+breaks down because both directions have the same source IP. TrapNinja does not
+expose a `preserve_source` configuration toggle in the main JSON loader.
 
 **The Problem With Spoofing**:
 
@@ -485,13 +494,15 @@ pgrep -a samplicator | grep -o '\-S'
 # Check Samplicator config for spoof directive
 grep -i 'spoof' /etc/samplicator.conf
 
-# Check TrapNinja config
-grep -i 'preserve_source\|spoof' config/config.json
+# Inspect source addresses and UDP source ports on the actual interfaces
+tcpdump -i any -nn 'udp port 162'
 ```
 
 **Alternative Methods for Spoofed Traffic**:
 
-1. **TTL Analysis** - Forwarded packets have TTL decremented:
+1. **TTL Analysis** - TTL may help with routed packets, but is not a reliable
+   TrapNinja direction discriminator: its raw builder creates a new IP header
+   with TTL 64 rather than decrementing the original TTL.
    ```bash
    # Capture with verbose mode to see TTL
    tcpdump -i eth0 -v 'udp port 162' 2>/dev/null | grep -oP 'ttl \K[0-9]+' | sort | uniq -c
@@ -540,8 +551,8 @@ grep -i 'preserve_source\|spoof' config/config.json
 **Diagnostic Tool for Spoofed Traffic**:
 ```bash
 # Use the spoofed traffic diagnostic script
-cd /opt/trapninja/dev/tools
-sudo bash spoofed_traffic_diagnostic.sh eth0
+# From a development checkout
+sudo bash dev/tools/spoofed_traffic_diagnostic.sh eth0
 ```
 
 ---
@@ -582,8 +593,8 @@ firewall-cmd --list-all
    # Check for denials
    ausearch -m avc -ts recent
    
-   # Allow if needed
-   setsebool -P nis_enabled 1
+   # Have the platform/security team review AVC denials and apply a
+   # narrowly scoped service policy; do not enable unrelated booleans.
    ```
 
 ### Symptom: No Traps Being Forwarded
@@ -596,7 +607,7 @@ firewall-cmd --list-all
 trapninja ha status | grep Forwarding
 
 # Check destinations configuration
-cat config/destinations.json
+cat /etc/trapninja/destinations.json
 
 # Check blocked lists
 trapninja filter list-blocked-ips
@@ -607,7 +618,8 @@ trapninja filter list-blocked-oids
 
 1. **HA in SECONDARY mode**:
    - Check with `trapninja ha status`
-   - Promote if needed: `trapninja ha promote`
+   - Promote only after confirming the peer is not forwarding, using the
+     approved failover procedure: `trapninja ha promote`
 
 2. **All destinations filtered**:
    - Check `blocked_ips.json` and `blocked_traps.json`
@@ -627,9 +639,12 @@ nc -vzu <dest_ip> 162
 # Check for errors in logs
 grep -i "error.*forward\|destination" /var/log/trapninja/trapninja.log
 
-# Check metrics for failures
-grep forward_errors /var/log/trapninja/metrics/trapninja_metrics.prom
+# Check aggregate processing errors (not a per-destination delivery receipt)
+grep trapninja_processing_errors_total /var/log/trapninja/metrics/trapninja_metrics.prom
 ```
+The current exporter does not provide dedicated `trapninja_forward_failures_total`
+or per-destination forward-error counters. Inspect logs and destination-side
+receipt as well; a successful UDP send is not an acknowledgement from the NMS.
 
 ---
 
@@ -677,10 +692,10 @@ grep -i "snmpv3\|decrypt" /var/log/trapninja/trapninja.log
 **Diagnostics**:
 ```bash
 # Validate JSON syntax
-python -m json.tool < config/destinations.json
+python3.12 -m json.tool /etc/trapninja/destinations.json > /dev/null
 
 # Check file permissions
-ls -la config/
+ls -la /etc/trapninja/
 
 # Look for parse errors
 grep -i "error.*config\|json" /var/log/trapninja/trapninja.log
@@ -697,11 +712,13 @@ grep -i "error.*config\|json" /var/log/trapninja/trapninja.log
    trapninja daemon restart
    ```
 
-2. **Clear cache** (for runtime changes):
-   ```python
-   from trapninja.cli.filtering_commands import config_manager
-   config_manager.invalidate_cache()
-   ```
+2. **Allow the daemon's configuration polling to reload supported rule files**.
+   Invalidating `config_manager` in a separate Python process only clears that
+   process's CLI cache; it does not refresh the daemon. There is no
+   `trapninja config reload` command. For settings not covered by polling, use
+   the managed service restart procedure. HA transport changes require a
+   coordinated restart. Legacy stats/sync JSON files are not loaded; see
+   [CONFIG.md](CONFIG.md#shipped-defaults-and-examples).
 
 3. **Check for backup files**:
    - Old `.bak` or `.old` files might be confusing
@@ -773,7 +790,7 @@ If issues persist:
 
 2. **Enable debug logging**:
    ```bash
-   trapninja daemon foreground --debug 2>&1 | tee debug.log
+   trapninja --debug daemon foreground 2>&1 | tee debug.log
    ```
 
 3. **Check version**:
@@ -797,17 +814,18 @@ The "Dropped" counter in TrapNinja indicates **queue overflow events** - packets
 Dropped:                    629
 ```
 
-With 629 drops out of 2.8M traps, the drop rate is ~0.02% which is excellent for telco-scale traffic.
+With 629 drops out of 2.8M traps, the drop rate is about 0.02%, but this still
+represents 629 potentially lost alarms and must be investigated.
 
 ### Diagnosing Drops
 
 **1. Check Queue Statistics**:
 ```bash
 # View queue metrics in real-time
-watch -n 5 'cat /var/log/trapninja/metrics/trapninja_granular.prom | grep -E "queue|dropped"'
+watch -n 5 'grep -E "queue|dropped" /var/log/trapninja/metrics/trapninja_metrics.prom'
 
 # Or check the JSON stats
-cat /var/log/trapninja/metrics/trapninja_granular.json | python -m json.tool | grep -A5 queue
+trapninja metrics show --json --pretty
 ```
 
 **2. Check Processing Logs for Queue Full Warnings**:
@@ -853,10 +871,13 @@ grep "Queue full" /var/log/trapninja/trapninja.log | head -20
 
 **1. Enable eBPF Acceleration** (Recommended):
 ```bash
-# eBPF filtering happens in kernel, reducing queue pressure
-sudo yum install bcc bcc-tools python3-bcc  # RHEL
-sudo trapninja daemon start
+# Verify the configured capture mode and current status first
+trapninja config show
+trapninja daemon status
 ```
+Provision BCC, kernel headers and the required permissions through the managed
+platform workflow; see [INSTALL.md](INSTALL.md). Test fallback and burst
+behavior in a lab before rolling out capture changes.
 
 **2. Block High-Volume Noise Sources**:
 ```bash
@@ -864,7 +885,7 @@ sudo trapninja daemon start
 trapninja stats top-ips -s peak -n 10
 
 # Block noisy sources if appropriate
-trapninja filter block-ip 10.x.x.x
+trapninja filter block-ip 192.0.2.10
 ```
 
 **3. Block Noisy OIDs**:
@@ -873,36 +894,31 @@ trapninja filter block-ip 10.x.x.x
 trapninja stats top-oids -s peak -n 10
 
 # Block non-critical OIDs
-trapninja filter block-oid 1.3.6.1.4.1.xxxx
+trapninja filter block-oid 1.3.6.1.6.3.1.1.5.1
 ```
 
 **4. Increase Processing Capacity**:
 
-Edit `packet_processor.py` to increase workers:
-```python
-# In start_workers(), change:
-num_workers = min(cpu_count * 2, 32)  # Default
-num_workers = min(cpu_count * 4, 64)  # More aggressive
-```
+The current worker default is `min(cpu_count * 2, 32)` in
+`src/trapninja/processing/worker.py`. This is not a main JSON tuning setting.
+Do not patch production source ad hoc: profile a representative burst and
+validate any worker-count change through development and deployment review.
 
 **5. Increase Queue Capacity** (Last Resort):
 
-Edit `network.py`:
-```python
-QUEUE_MAX_SIZE = 200000  # Default
-QUEUE_MAX_SIZE = 500000  # Increase for extreme scenarios
-```
+The processing queue is bounded at 200,000 entries in `src/trapninja/network.py`.
+A queue-size change requires a tested code release; it is not read from
+`stats_config.json` or `capture_config.json`.
 
-**Note**: Increasing queue size uses more memory (~500 bytes per slot).
+**Note**: Increasing queue size increases retained-packet memory and latency;
+measure representative payloads rather than relying on a fixed per-slot estimate.
 
-### Acceptable Drop Rates
+### Drop Response
 
-| Drop Rate | Assessment |
-|-----------|------------|
-| < 0.01% | Excellent - no action needed |
-| 0.01-0.1% | Good - acceptable for most environments |
-| 0.1-1% | Monitor - may indicate capacity issues |
-| > 1% | Investigate - likely needs optimization |
+Any unexpected drop may represent a missed alarm. Correlate timestamps,
+sources and queue/capture counters, alert according to the site's operational
+policy, and verify recovery where replay is available. There is no universal
+acceptable-loss percentage for NOC alarms.
 
 ### Drop Rate Calculation
 
@@ -929,7 +945,7 @@ cat /var/log/trapninja/metrics/trapninja_metrics.prom | head -30
 
 # Run metrics test
 cd /path/to/trapninja
-python3 tests/metrics-test.py --all
+python3.12 -m pytest -q dev/tests/test_metrics_collector.py dev/tests/test_metrics_exporter.py
 ```
 
 ### Symptom: Metrics Not Updating
@@ -943,9 +959,12 @@ python3 tests/metrics-test.py --all
 
 2. **Export timer issue**: Metrics export every 60s by default
    ```bash
-   # Force immediate export
-   python -c "from trapninja.metrics import export_metrics; export_metrics()"
+   # Inspect live daemon metrics (does not trigger textfile export)
+   trapninja metrics show
    ```
+   A separate Python process calling `export_metrics()` does not export the
+   running daemon's in-memory counters. Check the configured export interval
+   with `trapninja metrics config`.
 
 3. **Directory permissions**:
    ```bash
@@ -955,7 +974,8 @@ python3 tests/metrics-test.py --all
 
 ### Symptom: Fast Path Ratio Is 0%
 
-**Expected**: Most SNMPv2c traps should use fast path (85%+ typical).
+**Expected**: Eligible SNMPv2c traps can use the fast path. The ratio depends on
+the traffic mix and validation results; there is no universal minimum percentage.
 
 **Causes**:
 
@@ -992,4 +1012,4 @@ See [METRICS.md](METRICS.md) for full metrics reference.
 
 ---
 
-**Last Updated**: 2026-02-24
+**Last Updated**: 2026-11-16

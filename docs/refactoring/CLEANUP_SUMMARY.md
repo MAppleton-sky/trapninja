@@ -1,5 +1,8 @@
 # TrapNinja v0.7.13 - Code Cleanup Summary
 
+> **Historical record:** paths, commands and implementation claims below apply
+> to the stated release. See [ARCHITECTURE.md](../ARCHITECTURE.md) for current structure.
+
 **Date:** December 31, 2025  
 **Version:** 0.7.12 → 0.7.13
 

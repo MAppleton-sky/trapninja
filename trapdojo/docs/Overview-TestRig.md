@@ -1,5 +1,10 @@
 # TrapDojo — Overview
 
+> **Design only:** TrapDojo has no implementation yet. Capabilities and workflows
+> below are proposed, not currently available tools. See the
+> [prerequisites](../README.md#trapninja-prerequisites) for TrapNinja interfaces
+> that still need implementation.
+
 **Audience:** anyone who needs to understand what TrapDojo is and why it exists — NOC operations leads, programme sponsors, security reviewers, auditors, or engineers new to the project. Written to be read in ten minutes. No code, no jargon.
 
 **Related docs (for engineers):**

@@ -1,6 +1,6 @@
 # Processing Pipeline — Scoped Rules
 
-> Read `../../CLAUDE.md` for project-wide rules. This file adds **pipeline-specific constraints**.
+> Read [CLAUDE.md](../../../CLAUDE.md) for project-wide rules. This file adds **pipeline-specific constraints**.
 
 ## Critical Path Rules
 

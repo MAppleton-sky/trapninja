@@ -2,17 +2,21 @@
 
 ## Overview
 
-Shadow and parallel modes allow TrapNinja to run **alongside an existing SNMP trap receiver** for testing, comparison, and validation purposes. This is essential for migration scenarios where you want to verify TrapNinja's behavior before replacing your current solution.
+Shadow and parallel modes let TrapNinja capture traffic alongside an existing
+SNMP trap receiver for testing and validation. Review forwarding behavior
+carefully before enabling mirror or parallel mode.
 
 ## How It Works
 
-Traditional SNMP trap receivers bind to UDP port 162, preventing other applications from receiving traps on the same port. TrapNinja's shadow/parallel modes use **libpcap-based packet capture** (via Scapy's `sniff()` function) which captures packets at the network layer without binding to the port.
+Traditional SNMP trap receivers bind to UDP port 162, preventing other applications from receiving traps on the same port. Sniff capture uses Scapy/libpcap and does not bind the UDP trap port. Socket
+capture binds the port and therefore cannot share it with another receiver.
+Capture mode depends on daemon options and runtime configuration.
 
 | Capture Mode | Port Binding | Parallel Operation | Method |
 |--------------|--------------|-------------------|--------|
 | `socket`     | YES (exclusive) | ❌ No | UDP socket.bind() |
 | `sniff`      | NO | ✅ Yes | libpcap raw capture |
-| `ebpf`       | NO | ✅ Yes | Kernel eBPF program |
+| eBPF         | NO | Depends on capture setup | Kernel eBPF program |
 
 ## Operating Modes
 
@@ -22,7 +26,7 @@ Shadow mode captures and processes traps but **does NOT forward** them. Perfect 
 
 ```bash
 # Run in shadow mode (observe only, no forwarding)
-sudo trapninja daemon foreground --shadow-mode --debug
+sudo trapninja --debug daemon foreground --shadow-mode
 ```
 
 **Characteristics:**
@@ -38,7 +42,7 @@ Mirror mode captures traps using sniff mode AND forwards them, running in parall
 
 ```bash
 # Run in mirror mode (parallel capture and forward)
-sudo trapninja daemon foreground --mirror-mode --debug
+sudo trapninja --debug daemon foreground --mirror-mode
 ```
 
 **Characteristics:**
@@ -65,10 +69,10 @@ Run in foreground for testing and debugging:
 
 ```bash
 # Shadow mode - observe only
-sudo trapninja daemon foreground --shadow-mode --debug
+sudo trapninja --debug daemon foreground --shadow-mode
 
 # Mirror mode - parallel forwarding
-sudo trapninja daemon foreground --mirror-mode --debug
+sudo trapninja --debug daemon foreground --mirror-mode
 
 # Parallel capture
 sudo trapninja daemon foreground --parallel
@@ -108,47 +112,28 @@ sudo trapninja daemon stop
 | `--capture-mode MODE` | Force capture mode: `auto`, `sniff`, or `socket` |
 | `--log-traps FILE` | Log all observed traps to file |
 
-These options work with both foreground and daemon modes.
+These mode options work with `daemon start`, `daemon restart`, and
+`daemon foreground`. `--debug` is a root-level option and must appear before
+`daemon`.
 
-## Configuration Files
+## Configuration and Runtime Limits
 
-### Capture Configuration
+Select capture mode in `trapninja.json` with `capture_mode` or override it
+with `--capture-mode auto|sniff|socket`. The `--parallel`, `--shadow-mode`,
+and `--mirror-mode` flags request sniff capture.
 
-Location: `/opt/trapninja/config/capture_config.json`
+Capture startup reads `<config-dir>/capture_config.json` for optional
+`fragment_reassembly` settings such as `enabled`, `timeout_seconds`, and
+`max_buffer_mb`. Older `mode`, `allow_parallel`, `buffer_size_mb`,
+`batch_size`, and `worker_count` fields are not the runtime controls for
+capture selection or worker sizing; use the supported CLI options and normal
+runtime configuration instead.
 
-```json
-{
-  "mode": "sniff",
-  "allow_parallel": true,
-  "buffer_size_mb": 64,
-  "batch_size": 100,
-  "worker_count": 0
-}
-```
-
-**Options:**
-- `mode`: `"auto"`, `"sniff"`, or `"socket"`
-  - `auto`: Try eBPF first, fall back to sniff (default)
-  - `sniff`: Always use libpcap sniffing (parallel-safe)
-  - `socket`: Use UDP socket binding (exclusive access)
-- `allow_parallel`: Force sniff mode for parallel operation
-- `buffer_size_mb`: Capture buffer size (default: 64MB)
-- `worker_count`: Number of processing workers (0 = auto-detect)
-
-### Shadow Configuration
-
-Location: `/opt/trapninja/config/shadow_config.json`
-
-```json
-{
-  "enabled": true,
-  "observe_only": true,
-  "log_all_traps": false,
-  "log_file": "/var/log/trapninja/shadow_traps.log",
-  "collect_detailed_stats": true,
-  "stats_export_interval": 60
-}
-```
+When no daemon is running, `trapninja shadow status` displays fallback
+configuration from `/opt/trapninja/config/shadow_config.json` and
+`/opt/trapninja/config/capture_config.json`. These status files do not enable
+daemon shadow mode. Select the operating mode with `daemon start`,
+`daemon restart`, or `daemon foreground`.
 
 ## Common Use Cases
 
@@ -160,7 +145,7 @@ Run TrapNinja in shadow mode to verify it receives all expected traps and makes 
 # Terminal 1: Existing trap receiver (e.g., snmptrapd) is running
 
 # Terminal 2: Run TrapNinja in shadow mode
-sudo trapninja daemon foreground --shadow-mode --debug
+sudo trapninja --debug daemon foreground --shadow-mode
 
 # Watch the output to verify:
 # - All expected sources are sending traps
@@ -175,7 +160,7 @@ Use shadow mode to collect parallel statistics:
 
 ```bash
 # Run for a period to collect stats
-sudo trapninja daemon foreground --shadow-mode --log-traps /tmp/trapninja_test.log
+sudo trapninja daemon foreground --shadow-mode --log-traps ./trapninja_test.log
 
 # After testing, compare:
 # - Total trap counts
@@ -190,7 +175,7 @@ Test your routing configuration without affecting production:
 ```bash
 # Configure routing rules in config files
 # Then run in shadow mode to verify
-sudo trapninja daemon foreground --shadow-mode --debug 2>&1 | grep -E "(FORWARD|BLOCK|REDIRECT)"
+sudo trapninja --debug daemon foreground --shadow-mode 2>&1 | grep -E "(FORWARD|BLOCK|REDIRECT)"
 ```
 
 ### 4. Performance Testing
@@ -199,7 +184,7 @@ Compare TrapNinja's performance with your current solution:
 
 ```bash
 # Run in mirror mode
-sudo trapninja daemon foreground --mirror-mode --debug
+sudo trapninja --debug daemon foreground --mirror-mode
 
 # Both systems forward traps - compare:
 # - Processing latency
@@ -224,11 +209,9 @@ trapninja shadow export
 
 ## Requirements
 
-Shadow and parallel modes require:
-- Root/sudo privileges (for raw packet capture)
-- libpcap installed on the system
-- Python Scapy library
-- Network interface access
+Sniff-based shadow/parallel capture requires appropriate packet-capture
+privileges, Scapy/libpcap, and access to the configured interface. Scapy is
+lazy-loaded and is not required for every capture mode.
 
 ## Notes
 
@@ -236,7 +219,8 @@ Shadow and parallel modes require:
 
 2. **Interface Selection**: Make sure TrapNinja is configured to listen on the correct network interface.
 
-3. **BPF Filters**: TrapNinja automatically creates BPF filters to capture only SNMP trap traffic.
+3. **BPF Filters**: Capture filtering is based on configured SNMP trap ports;
+   the exact filter depends on the selected capture path.
 
 4. **No Interference**: Shadow mode will NOT interfere with your existing trap receiver - they operate completely independently.
 
@@ -261,45 +245,17 @@ sudo trapninja daemon foreground --shadow-mode
 
 ### High CPU usage
 
-Increase buffer size or reduce worker count:
-```json
-{
-  "buffer_size_mb": 128,
-  "worker_count": 4
-}
-```
+The older `buffer_size_mb` and `worker_count` fields in the shadow/capture
+status configuration are not runtime tuning controls. Worker count is chosen
+by the runtime; review the configured capture mode and host capacity.
 
 ## Example Session
 
 ```bash
-$ sudo trapninja daemon foreground --shadow-mode --debug
-Running TrapNinja in foreground with HA support...
-Shadow mode: ENABLED (observe only, no forwarding)
-Using sniff capture to run alongside existing trap receivers
-Debug mode enabled
-
-[2024-01-15 10:30:00] [INFO] ============================================================
-[2024-01-15 10:30:00] [INFO] SHADOW MODE ENABLED
-[2024-01-15 10:30:00] [INFO]   - Using sniff capture (can run alongside other receivers)
-[2024-01-15 10:30:00] [INFO]   - Forwarding DISABLED - observe only
-[2024-01-15 10:30:00] [INFO]   - All traps will be counted but NOT forwarded
-[2024-01-15 10:30:00] [INFO] ============================================================
-[2024-01-15 10:30:00] [INFO] Starting TrapNinja service with HA support (PID: 12345)...
-[2024-01-15 10:30:00] [INFO] Capture mode forced to SNIFF for parallel operation
-[2024-01-15 10:30:00] [INFO] Starting packet capture with Scapy sniff (sniff mode)
-[2024-01-15 10:30:00] [INFO] Listening on interface 'eth0', UDP ports [162]
-[2024-01-15 10:30:00] [INFO] BPF filter: (udp dst port 162 and not udp src port 10162)
-
-# Traps are now being captured and counted...
-# Use Ctrl+C to stop
-
-^C
-[2024-01-15 10:35:00] [INFO] Final metrics summary:
-[2024-01-15 10:35:00] [INFO] Total traps received: 1,234
-[2024-01-15 10:35:00] [INFO] Total traps forwarded: 0  # Shadow mode - none forwarded
-[2024-01-15 10:35:00] [INFO] Total traps blocked: 56
+$ sudo trapninja --debug daemon foreground --shadow-mode
+# Output is version- and configuration-dependent.
 ```
 
 ---
 
-**Last Updated**: 2025-01-09
+TrapNinja version: 0.10.0

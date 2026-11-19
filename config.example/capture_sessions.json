@@ -1,0 +1,10 @@
+{
+  "_comment": "Independent recorder: empty permitted_interfaces allows any concrete local interface; restrict for production.",
+  "storage_root": "/var/lib/trapninja/captures",
+  "metrics_directory": "/var/log/trapninja/metrics",
+  "max_duration_seconds": 14400,
+  "max_session_bytes": 1073741824,
+  "min_free_bytes": 2147483648,
+  "permitted_interfaces": [],
+  "retention_days": 0
+}

@@ -1,6 +1,6 @@
 # Security-Critical Code — Scoped Rules
 
-> Read `../../CLAUDE.md` for project-wide rules. This file adds **security-specific constraints**
+> Read [CLAUDE.md](../../../CLAUDE.md) for project-wide rules. This file adds **security-specific constraints**
 > for the SNMPv3 credential and decryption modules.
 
 ## Security Constraints — Enforced Without Exception
@@ -14,7 +14,8 @@ security-sensitive components in the entire system.
 1. **Credentials must never appear in logs, error messages, exceptions, or tracebacks.**
    - No auth keys, priv keys, passphrases, or community strings — not even partially.
    - When logging credential operations, log only: engine ID, security name, and operation result.
-   - Use `repr()` guards or redaction wrappers if there is any risk of credential leakage.
+   - Use explicit redaction if there is any risk of credential leakage.
+     `repr()` is not redaction and must not be used to expose credential objects.
 
 2. **Credentials must be stored encrypted at rest.**
    - Never store raw credentials in config files, JSON state files, or Redis keys.

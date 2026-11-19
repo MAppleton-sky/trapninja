@@ -1,7 +1,6 @@
 # TrapNinja CLI Module
 
-**Version:** 3.0.0  
-**Last Updated:** February 2026
+**TrapNinja Version:** 0.12.0
 
 ## Overview
 
@@ -17,34 +16,37 @@ trapninja/cli/
 ├── parser.py                # Compatibility shim → re-exports from cli/parsers/
 ├── validation.py            # Input validation and sanitization
 ├── executor.py              # Command orchestration and execution
-├── output.py                # Output formatting utilities
+├── output.py                # Reusable output formatting utilities
+├── registry.py              # Declarative command dispatch
+├── command_base.py          # Shared command/config helpers
+├── config_commands.py       # Configuration display and validation
 ├── daemon_commands.py       # Daemon control commands
 ├── filtering_commands.py    # IP/OID filtering commands
 ├── ha_commands.py           # High Availability commands
 ├── cache_commands.py        # Redis cache commands
 ├── stats_commands.py        # Statistics display commands
-├── stats.py                 # Statistics CLI helpers
 ├── shadow_commands.py       # Shadow/mirror mode commands
 ├── snmpv3_commands.py       # SNMPv3 credential management
 ├── sync_commands.py         # Config sync commands
 ├── failover_commands.py     # Failover replay commands
 ├── metrics_commands.py      # Prometheus metrics configuration
+├── replay_commands.py       # Capture-file replay entry point
 └── parsers/                 # Argument parser definitions (sub-package)
     ├── __init__.py           # Re-exports create_argument_parser()
     ├── base.py               # Shared parser utilities and global options
-    ├── daemon_parser.py      # Daemon subcommand argument definitions
-    ├── config_parser.py      # Config subcommand argument definitions
-    ├── filter_parser.py      # Filter subcommand argument definitions
-    ├── ha_parser.py          # HA subcommand argument definitions
-    ├── snmpv3_parser.py      # SNMPv3 subcommand argument definitions
-    ├── cache_parser.py       # Cache subcommand argument definitions
-    ├── stats_parser.py       # Stats subcommand argument definitions
-    ├── metrics_parser.py     # Metrics subcommand argument definitions
-    ├── shadow_parser.py      # Shadow subcommand argument definitions
-    ├── failover_parser.py    # Failover subcommand argument definitions
-    ├── sync_parser.py        # Sync subcommand argument definitions
-    ├── legacy_parser.py      # Legacy flat-flag definitions (hidden)
-    └── legacy_compat.py      # Legacy flag → subcommand translation
+    ├── daemon.py             # Daemon subcommand argument definitions
+    ├── config.py             # Config subcommand argument definitions
+    ├── filtering.py          # Filter subcommand argument definitions
+    ├── ha.py                 # HA subcommand argument definitions
+    ├── snmpv3.py             # SNMPv3 subcommand argument definitions
+    ├── cache.py              # Cache subcommand argument definitions
+    ├── stats.py              # Stats subcommand argument definitions
+    ├── metrics.py            # Metrics subcommand argument definitions
+    ├── shadow.py             # Shadow subcommand argument definitions
+    ├── failover.py           # Failover subcommand argument definitions
+    ├── sync.py               # Sync subcommand argument definitions
+    ├── replay.py             # Capture-file replay argument definitions
+    └── legacy.py             # Hidden flat-flag compatibility parser
 ```
 
 ### Design Principles
@@ -65,12 +67,12 @@ definitions live in the `cli/parsers/` sub-package.
 
 **Example**:
 ```python
-# Both imports work; prefer the parsers/ sub-package for new code
+# Both imports work; use the parsers/ package in new code
 from trapninja.cli.parser import create_argument_parser       # shim
 from trapninja.cli.parsers import create_argument_parser      # canonical
 
 parser = create_argument_parser()
-args = parser.parse_args()
+args = parser.parse_args(["stats", "summary"])
 ```
 
 ### `parsers/` sub-package
@@ -79,26 +81,26 @@ args = parser.parse_args()
 | Module | Defines parsers for |
 |--------|--------------------|
 | `base.py` | Global options (`--config-dir`, `--debug`, `--json`, etc.) |
-| `daemon_parser.py` | `daemon` subcommands |
-| `config_parser.py` | `config` subcommands |
-| `filter_parser.py` | `filter` subcommands |
-| `ha_parser.py` | `ha` subcommands |
-| `snmpv3_parser.py` | `snmpv3` subcommands |
-| `cache_parser.py` | `cache` subcommands |
-| `stats_parser.py` | `stats` subcommands |
-| `metrics_parser.py` | `metrics` subcommands |
-| `shadow_parser.py` | `shadow` subcommands |
-| `failover_parser.py` | `failover` subcommands |
-| `sync_parser.py` | `sync` subcommands |
-| `legacy_parser.py` | Hidden legacy flat-flags (argparse.SUPPRESS) |
-| `legacy_compat.py` | Translates legacy flags to subcommand equivalents |
+| `daemon.py` | `daemon` subcommands |
+| `config.py` | `config` subcommands |
+| `filtering.py` | `filter` subcommands |
+| `ha.py` | `ha` subcommands |
+| `snmpv3.py` | `snmpv3` subcommands |
+| `cache.py` | `cache` subcommands |
+| `stats.py` | `stats` subcommands |
+| `metrics.py` | `metrics` subcommands |
+| `shadow.py` | `shadow` subcommands |
+| `failover.py` | `failover` subcommands |
+| `sync.py` | `sync` subcommands |
+| `replay.py` | `replay` subcommand |
+| `legacy.py` | Hidden flat-flag compatibility arguments |
 
 ### `validation.py`
-**Purpose**: Validate and sanitize all user input
+**Purpose**: Reusable input validation and string sanitization
 
 **Key Classes**:
-- `InputValidator`: Comprehensive validation with caching
-- `SecurityError`: Raised when validation fails for security reasons
+- `InputValidator`: Cached validators for IP, OID, tag, port, CIDR, and string values
+- `SecurityError`: Defined exception type for validation-related failures
 
 **Key Functions**:
 - `validate_ip()`: Validate IP addresses
@@ -108,7 +110,7 @@ args = parser.parse_args()
 - `sanitize_string()`: Remove dangerous characters
 - `parse_size()`: Parse size strings (e.g., "10M", "1G")
 
-**Security Features**:
+**Checks provided by these helpers**:
 - Pattern matching for command injection attempts
 - Path traversal detection
 - XSS-like pattern detection
@@ -147,13 +149,12 @@ if valid_oid:
 - Support for foreground daemon mode
 
 ### `output.py`
-**Purpose**: Consistent output formatting across CLI commands
+**Purpose**: Reusable output formatting helpers. Current command handlers do
+not all use this module, so its JSON and quiet settings are not universal CLI
+options.
 
-**Key Functions**:
-- `format_table()`: Generate formatted ASCII tables
-- `format_json()`: JSON output with optional pretty printing
-- `print_error()`: Standardized error output
-- `print_success()`: Standardized success messages
+The module exposes an `output` (`CLIOutput`) instance with methods such as
+`table()`, `data()`, `error()`, and `success()`, plus `configure_output()`.
 
 ### `daemon_commands.py`
 **Purpose**: Handle daemon lifecycle operations
@@ -172,8 +173,8 @@ trapninja daemon stop               # Stop daemon
 trapninja daemon restart            # Restart daemon
 trapninja daemon status             # Show status
 trapninja daemon foreground         # Run in foreground
-trapninja daemon foreground --debug # Run with debug logging
-trapninja daemon config             # Show configuration
+trapninja --debug daemon foreground # Run with debug logging
+trapninja config show               # Show configuration
 ```
 
 ### `filtering_commands.py`
@@ -232,11 +233,8 @@ trapninja ha disable                     # Disable HA
 ### `cache_commands.py`
 **Purpose**: Redis cache operations
 
-**Key Functions**:
-- `cache_status()`: Show cache connection and statistics
-- `cache_query()`: Preview cached traps for time window
-- `cache_replay()`: Replay cached traps with rate limiting
-- `cache_clear()`: Clear cached entries
+**Command handlers**: `show_cache_status()`, `query_cache()`,
+`replay_cache()`, `clear_cache()`, and `trim_cache()`.
 
 **CLI Commands**:
 ```bash
@@ -244,21 +242,18 @@ trapninja cache status                   # Show cache status
 trapninja cache help                     # Show cache help
 trapninja cache query --destination voice_noc --from "-2h" --to "-1h"
 trapninja cache replay --destination voice_noc --from "14:30" --to "15:45"
-trapninja cache replay --destination default --dry-run
+trapninja cache replay --destination default --from "-1h" --to now --dry-run
 trapninja cache clear --destination voice_noc
 ```
 
 ### `stats_commands.py`
 **Purpose**: Display granular statistics
 
-**Key Functions**:
-- `stats_summary()`: Overall statistics summary
-- `stats_top_ips()`: Top source IPs by volume/rate
-- `stats_top_oids()`: Top OIDs by volume/rate
-- `stats_ip()`: Detailed stats for specific IP
-- `stats_oid()`: Detailed stats for specific OID
-- `stats_destinations()`: Per-destination statistics
-- `stats_export()`: Export statistics to file
+**Command handlers**: `handle_stats_summary()`, `handle_stats_top_ips()`,
+`handle_stats_top_oids()`, `handle_stats_ip_detail()`,
+`handle_stats_oid_detail()`, `handle_stats_destinations()`,
+`handle_stats_dashboard()`, `handle_stats_export()`, `handle_stats_reset()`,
+and `handle_stats_debug()`.
 
 **CLI Commands**:
 ```bash
@@ -267,29 +262,18 @@ trapninja stats help                     # Statistics help
 trapninja stats top-ips                  # Top source IPs
 trapninja stats top-ips -n 20 -s rate    # Top 20 by rate
 trapninja stats top-oids                 # Top OIDs
-trapninja stats ip --ip 10.0.0.1         # IP details
-trapninja stats oid --oid 1.3.6.1...     # OID details
+trapninja stats ip 10.0.0.1              # IP details
+trapninja stats oid 1.3.6.1.4.1.9        # OID details
 trapninja stats destinations             # Destination stats
-trapninja stats export -f json -o /tmp/stats.json
+trapninja stats export -f json -o ./stats.json
 ```
-
-### `stats.py`
-**Purpose**: Statistics CLI helper functions
-
-**Key Functions**:
-- `format_rate()`: Format rate values with units
-- `format_duration()`: Human-readable duration strings
-- `format_timestamp()`: Format timestamps consistently
-- `calculate_percentages()`: Calculate percentage values
 
 ### `shadow_commands.py`
 **Purpose**: Shadow and mirror mode operations
 
-**Key Functions**:
-- `enable_shadow_mode()`: Enable shadow mode (receive only, no forward)
-- `enable_mirror_mode()`: Enable mirror mode (copy to secondary destination)
-- `disable_shadow_mode()`: Disable shadow/mirror modes
-- `show_shadow_status()`: Display current mode status
+**Command helpers**: `show_shadow_status()` and `export_shadow_stats()`.
+Runtime mode is selected through daemon start/restart/foreground options; there
+are no `shadow enable` or `shadow disable` subcommands.
 
 **CLI Commands**:
 ```bash
@@ -302,11 +286,10 @@ trapninja daemon start --mirror-mode     # Start in mirror mode
 ### `snmpv3_commands.py`
 **Purpose**: SNMPv3 credential management
 
-**Key Functions**:
-- `add_user()`: Add SNMPv3 user credentials
-- `remove_user()`: Remove SNMPv3 user
-- `list_users()`: List configured users
-- `show_status()`: Show SNMPv3 decryption status
+**Command handlers**: `handle_snmpv3_add_user()`,
+`handle_snmpv3_remove_user()`, `handle_snmpv3_list_users()`,
+`handle_snmpv3_show_user()`, `handle_snmpv3_status()`, and
+`handle_snmpv3_test_decrypt()`.
 
 **CLI Commands**:
 ```bash
@@ -320,9 +303,7 @@ trapninja snmpv3 test-decrypt --trap-file /tmp/trap.bin
 ### `sync_commands.py`
 **Purpose**: Configuration synchronization between HA nodes
 
-**Key Functions**:
-- `sync_now()`: Manually trigger config sync
-- `sync_status()`: Show sync status
+**Command helpers**: `sync_now()` and `show_sync_status()`.
 
 **CLI Commands**:
 ```bash
@@ -335,10 +316,8 @@ trapninja sync help                      # Show sync help
 ### `failover_commands.py`
 **Purpose**: Failover replay operations
 
-**Key Functions**:
-- `failover_status()`: Show failover replay status
-- `failover_replay()`: Manually trigger failover replay
-- `failover_detect()`: Show detected gaps
+**Command helpers**: `show_failover_status()`, `detect_gaps()`, and
+`trigger_manual_replay()`.
 
 **CLI Commands**:
 ```bash
@@ -354,6 +333,7 @@ trapninja failover help                  # Show failover help
 
 **CLI Commands**:
 ```bash
+trapninja metrics show                   # Show live metrics
 trapninja metrics config                 # Show metrics config
 trapninja metrics set-dir /opt/metrics   # Set output directory
 trapninja metrics add-label --name env --value prod
@@ -385,43 +365,23 @@ trapninja cache status
 trapninja cache replay --destination default --from "-2h" --to "-1h"
 
 # Run in foreground with debug
-trapninja daemon foreground --debug
+trapninja --debug daemon foreground
 ```
 
 ### Programmatic Usage
 
 ```python
-from trapninja.cli import (
-    daemon_commands,
-    filtering_commands,
-    ha_commands,
-    cache_commands,
-    stats_commands,
-    InputValidator
-)
+from trapninja.cli import create_argument_parser, execute_command
 
-# Validate input before using
-ip = "192.168.1.100"
-if InputValidator.validate_ip(ip):
-    # Block the validated IP
-    filtering_commands.block_ip(ip)
-
-# Configure HA programmatically
-ha_commands.configure_ha(
-    mode="secondary",
-    peer_host="192.168.1.101",
-    priority=100
-)
-
-# Check cache status
-cache_commands.cache_status()
-
-# Get statistics
-stats_commands.stats_summary()
-
-# Start daemon
-daemon_commands.start()
+parser = create_argument_parser()
+args = parser.parse_args(["stats", "summary"])
+exit_code = execute_command(args)
 ```
+
+`execute_command()` performs the requested operation. The command modules are
+implementation helpers rather than a stable programmatic API; in particular,
+commands that modify configuration or start services should only be called
+when their operational effects are intended.
 
 ## Testing
 
@@ -448,20 +408,18 @@ def test_block_ip(monkeypatch):
 
 The CLI module uses `ConfigManager` for thread-safe configuration file operations:
 
-**Features**:
-- **Atomic writes**: Write to temp file, then rename
-- **Caching**: Reduces file I/O for frequently accessed configs
-- **Thread-safe**: Per-file locking prevents race conditions
-- **Cache invalidation**: Automatic when files are updated
+The command base includes JSON configuration I/O and filtering helpers. Do not
+assume all CLI commands use a shared cache, per-file locks, or atomic writes;
+those behaviors are implementation-specific.
 
 ## Security Considerations
 
 ### Input Validation
 
-All user input goes through `InputValidator` which:
+`InputValidator` provides reusable helpers that:
 - Removes control characters
 - Detects command injection patterns
-- Prevents path traversal
+- Detect some path traversal patterns in strings
 - Enforces length limits
 - Uses LRU caching for performance
 
@@ -477,8 +435,7 @@ if validated_ip:
 
 **DON'T**:
 ```python
-# Never use raw user input
-block_ip(user_input)  # UNSAFE!
+# Do not treat validation helpers as a substitute for context-specific checks.
 ```
 
 ## Extension Guidelines
@@ -495,7 +452,7 @@ block_ip(user_input)  # UNSAFE!
 
 2. **Add subcommand to parser**:
    ```python
-   # In cli/parsers/filter_parser.py - add to filter subparser
+   # In cli/parsers/filtering.py - add to filter subparser
    filter_parser.add_parser('block-subnet', help='Block entire subnet')
    ```
 
@@ -507,52 +464,36 @@ block_ip(user_input)  # UNSAFE!
        # Validation logic
    ```
 
-4. **Route command in executor**:
-   ```python
-   # In executor.py
-   elif args.command == 'block-subnet':
-       return 0 if filtering_commands.block_subnet(args.subnet) else 1
-   ```
+4. **Register the command handler in `registry.py`** for the category/action.
 
 ### Adding New Command Categories
 
 For entirely new command categories:
 
-1. Create new module: `trapninja/cli/your_category_commands.py`
-2. Import in `__init__.py`
-3. Add subparser in parser.py
-4. Route in executor
+1. Create a command module under `trapninja/cli/`.
+2. Add and assemble a parser under `trapninja/cli/parsers/`.
+3. Register the handler in `registry.py`.
 
 ## Command Reference Summary
 
 | Category | Commands |
 |----------|----------|
-| **daemon** | `start`, `stop`, `restart`, `status`, `foreground`, `config` |
-| **filter** | `block-ip`, `unblock-ip`, `block-oid`, `unblock-oid`, `redirect-ip`, `list-*` |
+| **daemon** | `start`, `stop`, `restart`, `status`, `foreground`, `config`, `queue-stats` |
+| **config** | `show`, `destinations`, `blocked-ips`, `blocked-oids`, `redirected-ips`, `redirected-oids`, `redirect-dests`, `listen-ports`, `validate` |
+| **filter** | `block-ip`, `unblock-ip`, `list-blocked-ips`, `block-oid`, `unblock-oid`, `list-blocked-oids`, `redirect-ip`, `unredirect-ip`, `list-redirected-ips`, `redirect-oid`, `unredirect-oid`, `list-redirected-oids`, `add-redirect-dest`, `remove-redirect-dest`, `list-redirect-dests` |
 | **ha** | `status`, `promote`, `demote`, `force-failover`, `configure`, `disable`, `help` |
-| **cache** | `status`, `query`, `replay`, `clear`, `help` |
-| **stats** | `summary`, `top-ips`, `top-oids`, `ip`, `oid`, `destinations`, `export`, `reset` |
-| **snmpv3** | `status`, `add-user`, `remove-user`, `list-users`, `test-decrypt` |
+| **cache** | `status`, `query`, `replay`, `clear`, `trim`, `help` |
+| **stats** | `summary`, `top-ips`, `top-oids`, `ip`, `oid`, `destinations`, `dashboard`, `export`, `reset`, `debug` |
+| **snmpv3** | `status`, `add-user`, `remove-user`, `list-users`, `show-user`, `test-decrypt` |
 | **shadow** | `status`, `export` |
 | **failover** | `status`, `detect`, `replay`, `help` |
 | **sync** | `status`, `now`, `help` |
-| **metrics** | `config`, `set-dir`, `add-label`, `remove-label`, `set-interval`, `help` |
+| **metrics** | `show`, `config`, `set-dir`, `add-label`, `remove-label`, `set-interval`, `help` |
+| **replay** | `run` |
 
-## Legacy Command Support
-
-For backward compatibility, flat-style arguments are still supported:
-
-```bash
-# Legacy (still works)
-trapninja --start
-trapninja --ha-status
-trapninja --block-ip 10.0.0.1
-
-# Modern subcommand style (recommended)
-trapninja daemon start
-trapninja ha status
-trapninja filter block-ip 10.0.0.1
-```
+The hidden legacy flat-flag parser remains only for existing automation. This
+document intentionally shows only the hierarchical interface; do not use or
+extend legacy flags for new commands.
 
 ## Performance Considerations
 

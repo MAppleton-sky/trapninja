@@ -1,6 +1,6 @@
 # High-Availability Module — Scoped Rules
 
-> Read `../../CLAUDE.md` for project-wide rules. This file adds **HA-specific constraints**.
+> Read [CLAUDE.md](../../../CLAUDE.md) for project-wide rules. This file adds **HA-specific constraints**.
 
 ## HA Design Requirements
 
@@ -9,6 +9,10 @@ configuration synchronisation. Errors here can cause split-brain conditions, dup
 trap forwarding, or missed traps during failover — all critical failures.
 
 ### Failover Requirements
+These are design requirements, not measured guarantees of the current
+implementation. Default heartbeat timeout plus failover delay is about five
+seconds; cache replay depends on retained local data.
+
 - **Sub-3-second failover** from Primary failure to Secondary taking over.
 - **Zero trap loss** during failover — in-flight traps must be buffered and replayed.
 - Failover must be **deterministic and observable** — log every state transition with timestamp.
@@ -16,12 +20,20 @@ trap forwarding, or missed traps during failover — all critical failures.
   network partition (split-brain avoidance).
 
 ### Split-Brain Protection
+Current arbitration uses authenticated TCP heartbeats with priority/uptime
+comparison, not a Redis distributed lock. The requirements below must guide any
+approved redesign; do not assume fencing exists in the deployed implementation.
+
 - Never have two active Primary nodes simultaneously.
 - Use Redis-based distributed lock or heartbeat with TTL to arbitrate.
 - When in doubt about peer state: **stay Secondary** rather than risk duplicate forwarding.
 - Log split-brain detection events at CRITICAL severity.
 
 ### State Synchronisation (`ha/sync/`)
+The active manager exchanges checksum-based bundles; the separate versioned
+`config_bundle.py` helpers are not its wire format. Timestamp/version rejection
+below is a requirement, not a current manager guarantee.
+
 - Config sync must be idempotent — applying the same config bundle twice must be safe.
 - Use versioned config bundles — always reject older versions.
 - Sync failures must not prevent local operation — log and continue with local config.
@@ -38,9 +50,9 @@ trap forwarding, or missed traps during failover — all critical failures.
 | `cluster.py` | Cluster membership, peer discovery, heartbeat |
 | `config.py` | HA-specific configuration loading and validation |
 | `messages.py` | Inter-node message types and serialisation |
-| `state.py` | Node role state machine (Primary / Secondary / Unknown) |
+| `state.py` | INITIALIZING, PRIMARY, SECONDARY, STANDALONE, FAILOVER, SPLIT_BRAIN, ERROR |
 | `sync/manager.py` | Config synchronisation orchestration |
-| `sync/config_bundle.py` | Versioned config bundle packaging |
+| `sync/config_bundle.py` | Separate versioned bundle helpers, not the active manager's wire bundle |
 
 ### Testing Requirements
 - State machine transitions: all valid and invalid transitions

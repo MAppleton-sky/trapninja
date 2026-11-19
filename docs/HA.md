@@ -13,7 +13,7 @@ TrapNinja supports High Availability (HA) clustering with automatic failover for
 │   Primary Node                        Secondary Node                 │
 │   ┌─────────────────┐                ┌─────────────────┐            │
 │   │    TrapNinja    │◄──Heartbeat───►│    TrapNinja    │            │
-│   │                 │    (1s UDP)    │                 │            │
+│   │                 │    (1s TCP)    │                 │            │
 │   │  State: PRIMARY │                │  State: SECONDARY│            │
 │   │  Forwarding: ON │                │  Forwarding: OFF│            │
 │   └────────┬────────┘                └────────┬────────┘            │
@@ -26,6 +26,13 @@ TrapNinja supports High Availability (HA) clustering with automatic failover for
 ```
 
 ## Quick Setup
+
+Before starting either node, provision the same random `shared_secret` of at
+least 32 UTF-8 bytes and the TLS certificate/key/CA paths in each node's
+`/etc/trapninja/ha_config.json`. `ha configure` sets the role and peer but does
+not provision transport credentials. If explicitly opting out of encryption,
+set `tls_enabled` to `false` on both nodes and retain the shared secret; see
+[Authenticated HA Channel](#authenticated-ha-channel).
 
 ### Primary Node
 
@@ -54,7 +61,7 @@ trapninja daemon start
 trapninja ha status
 ```
 
-Expected output on PRIMARY:
+Illustrative status summary on PRIMARY (actual CLI formatting differs):
 ```
 HA Status: primary
 Forwarding: True
@@ -63,7 +70,7 @@ Peer Status: CONNECTED
 Last Heartbeat: 1s ago
 ```
 
-Expected output on SECONDARY:
+Illustrative status summary on SECONDARY:
 ```
 HA Status: secondary
 Forwarding: False
@@ -76,7 +83,9 @@ Last Heartbeat: 1s ago
 
 ### Configuration File
 
-Location: `config/ha_config.json`
+Production location: `/etc/trapninja/ha_config.json` (or the selected config
+directory). The shipped `src/config/` templates use port 8162; the runtime
+default and generic examples below use 60006. Configure both peers consistently.
 
 ```json
 {
@@ -160,6 +169,12 @@ on both peers, then coordinate their restart. No automatic downgrade occurs
 if certificates are missing/invalid or TLS negotiation fails. Changing the
 setting requires a restart; mismatched settings cannot communicate.
 
+`trapninja config validate` performs general configuration checks but does not
+fully exercise `HAConfig.validate_transport_security()` or certificate loading.
+An apparently successful result is not proof that HA transport is ready.
+Cluster startup separately enforces the shared-secret/TLS requirements before
+opening its HA listener; review startup errors and peer connectivity on both nodes.
+
 ## HA States
 
 | State | Forwarding | Description |
@@ -184,11 +199,15 @@ When the PRIMARY node fails:
 4. SECONDARY begins forwarding traps
 5. **Gap detection**: Check for missed traps during failover
 6. **Auto-replay**: Replay any missed traps from cache
-7. Total failover time: &lt;5 seconds (typically 3-4 seconds)
+7. With the defaults, the timeout plus failover delay is about 5 seconds,
+   plus heartbeat scheduling and transport latency. Sub-3-second failover is
+   a deployment target, not a guarantee of this default configuration.
 
-#### Zero Trap Loss with Failover Replay
+#### Recovering Cached Traps with Failover Replay
 
-With caching enabled, TrapNinja automatically detects and replays traps that arrived during the failover window:
+With a working local cache, TrapNinja attempts to replay retained traps from
+the failover window. Cache availability, retention, receive-path coverage and
+replay success must be verified; this is not an unconditional zero-loss guarantee.
 
 ```
 Timeline with Failover Replay:
@@ -200,7 +219,7 @@ Timeline with Failover Replay:
   T=0:00:09  Auto-replay: 100-500 traps from cache
   T=0:00:10  Normal operation resumes
   
-  Result: ZERO TRAP LOSS
+  Intended result: recover retained traps from the failover gap
 ```
 
 See [FAILOVER_REPLAY.md](FAILOVER_REPLAY.md) for detailed configuration.
@@ -243,10 +262,13 @@ When the original PRIMARY returns:
 If both nodes believe they are PRIMARY:
 
 1. Split-brain detected via heartbeat messages
-2. Both nodes enter SPLIT_BRAIN state (forwarding disabled)
-3. Priority-based election determines winner
-4. Lower priority node demotes to SECONDARY
-5. Higher priority node becomes PRIMARY
+2. The handler sets the split-brain detection flag; it does not necessarily
+   transition through the `SPLIT_BRAIN` enum state
+3. Lower priority yields; at equal priority, the later-started node yields
+4. The yielding node demotes to SECONDARY; the winner remains PRIMARY
+5. Manual override can prevent yielding. Network partitions cannot be fenced
+   by peer heartbeats alone; use the approved incident procedure and verify
+   only one node forwards
 
 ## Firewall Requirements
 
@@ -266,29 +288,28 @@ firewall-cmd --reload
 
 ### Prometheus Metrics
 
-HA-related metrics exported on the metrics endpoint:
+HA-related metrics written to the Prometheus textfile (not a built-in HTTP
+endpoint). Some gauges are emitted only when HA is enabled:
 
 | Metric | Type | Description |
 |--------|------|-------------|
-| `trapninja_ha_state` | Gauge | Current HA state (1=PRIMARY, 2=SECONDARY, etc.) |
-| `trapninja_ha_forwarding` | Gauge | Forwarding enabled (1=yes, 0=no) |
+| `trapninja_ha_enabled` | Gauge | Whether HA is enabled |
+| `trapninja_ha_is_primary` | Gauge | Node is PRIMARY |
+| `trapninja_ha_is_forwarding` | Gauge | Forwarding enabled (1=yes, 0=no) |
 | `trapninja_ha_peer_connected` | Gauge | Peer connection status |
-| `trapninja_ha_last_heartbeat_seconds` | Gauge | Time since last heartbeat |
-| `trapninja_ha_failovers_total` | Counter | Total failover events |
-| `trapninja_traps_ha_blocked_total` | Counter | Traps dropped due to HA state |
+| `trapninja_ha_failover_count` | Counter | Failover count from HA status, when supplied |
+| `trapninja_ha_blocked_total` | Counter | Traps blocked by the local HA gate |
 
 ### Log Messages
 
-Key HA log messages to monitor:
+Examples of message text emitted by the cluster (prefixes depend on logging):
 
 ```
-INFO  - HA: Trap forwarding ENABLED - this instance is active
-INFO  - HA: Trap forwarding DISABLED - this instance is standby
-INFO  - HA: Peer heartbeat timeout, initiating failover
-INFO  - HA: Promoted to PRIMARY
-INFO  - HA: Demoted to SECONDARY
-WARN  - HA: Split-brain detected, resolving...
-ERROR - HA: Failed to connect to peer
+WARNING - Peer timeout (...s)
+INFO    - Peer timeout - claiming PRIMARY
+INFO    - Completing failover to PRIMARY
+ERROR   - SPLIT-BRAIN detected!
+WARNING - Yielding in split-brain (lower priority)
 ```
 
 ## CLI Commands
@@ -343,10 +364,11 @@ trapninja ha help
 **Verification**:
 ```bash
 # Check ha_blocked counter - should increment on SECONDARY
-trapninja daemon status | grep ha_blocked
+grep trapninja_ha_blocked_total /var/log/trapninja/metrics/trapninja_metrics.prom
 ```
 
-**Solution**: Ensure using TrapNinja 0.5.0+ which includes the HA forwarding fix.
+**Action**: Verify the running version and both live roles. Treat simultaneous
+forwarding as an incident; do not assume an old version label explains it.
 
 ### Heartbeat Failures
 
@@ -356,6 +378,7 @@ trapninja daemon status | grep ha_blocked
 1. Firewall allowing TCP port 60006
 2. Network connectivity between nodes
 3. Correct peer IP in configuration
+4. Matching TLS settings, valid peer certificates and identical shared secrets
 
 ```bash
 # Test connectivity
@@ -386,7 +409,8 @@ firewall-cmd --list-ports
 3. Check config file after restart
 
 ```bash
-cat config/ha_config.json | python -m json.tool
+# Validate JSON without printing the shared secret or other configuration values
+python3.12 -m json.tool /etc/trapninja/ha_config.json > /dev/null
 ```
 
 ### High ha_blocked Counter on Primary
@@ -398,7 +422,7 @@ cat config/ha_config.json | python -m json.tool
 **Investigation**:
 ```bash
 # Check logs for state transitions
-grep "HA:" /var/log/trapninja.log | tail -50
+grep -Ei "PRIMARY|SECONDARY|failover|peer|forwarding" /var/log/trapninja/trapninja.log | tail -50
 ```
 
 ## Configuration Synchronization
@@ -504,6 +528,7 @@ configured CA, and each certificate SAN matches the other node's `peer_host`.
     "heartbeat_timeout": 3.0,
     "failover_delay": 2.0,
     "shared_secret": "PROVISION_THE_SAME_RANDOM_SECRET_OF_AT_LEAST_32_BYTES",
+    "tls_enabled": true,
     "tls_cert_file": "/etc/trapninja/ha/node-cert.pem",
     "tls_key_file": "/etc/trapninja/ha/node-key.pem",
     "tls_ca_file": "/etc/trapninja/ha/cluster-ca.pem",
@@ -526,6 +551,7 @@ configured CA, and each certificate SAN matches the other node's `peer_host`.
     "heartbeat_timeout": 3.0,
     "failover_delay": 2.0,
     "shared_secret": "PROVISION_THE_SAME_RANDOM_SECRET_OF_AT_LEAST_32_BYTES",
+    "tls_enabled": true,
     "tls_cert_file": "/etc/trapninja/ha/node-cert.pem",
     "tls_key_file": "/etc/trapninja/ha/node-key.pem",
     "tls_ca_file": "/etc/trapninja/ha/cluster-ca.pem",
@@ -535,4 +561,4 @@ configured CA, and each certificate SAN matches the other node's `peer_host`.
 
 ---
 
-**Last Updated**: 2026-11-13
+**Last Updated**: 2026-11-16

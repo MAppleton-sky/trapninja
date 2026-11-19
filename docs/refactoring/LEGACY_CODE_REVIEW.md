@@ -1,5 +1,8 @@
 # TrapNinja Legacy Code Review
 
+> **Historical review:** proposed removals and completion claims below reflect
+> the dated release. Use [CLI_MODULE.md](../CLI_MODULE.md) for current CLI internals.
+
 **Date:** 2025-01-30  
 **Version:** 0.7.16 Beta  
 **Status:** Phase 1 Implemented

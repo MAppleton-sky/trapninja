@@ -10,20 +10,19 @@ TrapNinja uses a **Command Registry pattern** — not a monolithic if/elif CLI h
 
 Current command structure:
 ```
-trapninja start [options]
-trapninja stop
-trapninja status
+trapninja daemon start
+trapninja daemon stop
+trapninja daemon status
 trapninja config show
 trapninja config validate
-trapninja stats show
-trapninja stats baseline save <name>
-trapninja stats baseline compare <name>
-trapninja metrics
+trapninja stats summary
+trapninja stats export --format json
+trapninja metrics show
 ```
 
 ## Legacy Flat-Flag Compatibility
 
-The current v0.10.0 implementation retains hidden legacy flat-flag parsing for
+The current v0.12.0 implementation retains hidden legacy flat-flag parsing for
 existing automation. Do not add new legacy flags or expand the compatibility
 layer without an explicit migration need; new commands and documentation use
 the hierarchical subcommand interface.
@@ -37,8 +36,8 @@ CLI error messages must be:
 
 ```python
 # GOOD
-print(f"ERROR: Config key 'destinations' is missing. "
-      f"Add at least one destination in /etc/trapninja/trapninja.yaml")
+print("ERROR: destinations.json is missing. "
+      "Create /etc/trapninja/destinations.json as a JSON list of [IP, port] pairs.")
 sys.exit(1)
 
 # BAD
@@ -52,7 +51,7 @@ CLI output must never display SNMPv3 credentials, auth keys, priv keys, or commu
 
 ## Baseline Commands
 
-`trapninja stats baseline save <name>` — saves current stats snapshot to `/etc/trapninja/baselines/<name>.json`
-`trapninja stats baseline compare <name>` — compares current stats against a saved baseline
-
-These are node-local operations. They do not involve Redis. They do not communicate with the peer node.
+The current parser does not register `stats baseline save` or `stats baseline
+compare`. Do not document them as implemented commands. Baseline design and
+storage remain node-local: `/etc/trapninja/baselines/`. Do not introduce
+cross-node statistics synchronization.

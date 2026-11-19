@@ -30,8 +30,12 @@ Previously, both bound to `0.0.0.0` by default.
 ### Remediation Applied
 
 1. **Configurable Bind Address**: Both listeners now support explicit bind address configuration
-2. **Auto-Detection**: If not explicitly configured, the bind address is auto-detected from the configured interface
-3. **Fallback Warning**: If auto-detection fails, `0.0.0.0` is used with a warning logged
+2. **SNMP Auto-Detection**: If not explicitly configured, the SNMP socket bind address is auto-detected from the configured interface
+3. **Fallback Warning**: If SNMP auto-detection fails, `0.0.0.0` is used with a warning logged
+
+The HA listener does not auto-detect an interface: its `listen_address` defaults
+to `0.0.0.0`. Set it explicitly and restrict access with firewall rules.
+Sniff/eBPF capture is selected by interface/filter rather than a UDP socket bind.
 
 **Files Modified:**
 - `config.py` - Added `BIND_ADDRESS` with auto-detection from interface
@@ -142,7 +146,7 @@ Path traversal vulnerabilities allow attackers to access files outside the inten
 5. **Config Sync Allowlist**: Received HA bundles can write only named shared configuration files
 
 **Files Modified:**
-- `config.py` - Added `_validate_config_path()` function and `ALLOWED_CONFIG_FILES` allowlist
+- `config.py` - `_validated_config_path()` and `ALLOWED_CONFIG_FILES` guard the shared JSON helpers
 - `cli/validation.py` - Already had traversal pattern detection (confirmed adequate)
 - `ha/sync/manager.py` - Rejects config bundle filenames outside the shared-config allowlist
 - `security.py` (new) - `SecurePath` class for secure path operations
@@ -151,7 +155,11 @@ Path traversal vulnerabilities allow attackers to access files outside the inten
 
 TrapNinja's config loading uses **hardcoded file paths** defined as constants (e.g., `DESTINATIONS_FILE`, `BLOCKED_TRAPS_FILE`). These paths are constructed from `CONFIG_DIR` + a fixed filename, so path traversal is not possible through normal operation.
 
-The `_validate_config_path()` function is available for use in any code that handles user-provided paths (such as CLI commands or API endpoints), but is not called automatically in `safe_load_json()` since that function only receives the hardcoded constants.
+`safe_load_json()`, `_load_main_config()` and `_write_config_json()` call
+`_validated_config_path()` before file access. This validates canonical directory
+containment and the filename allowlist. Other module-specific loaders must be
+reviewed separately; the allowlist below is not a universal loader for every
+JSON configuration file.
 
 ### Allowed Configuration Files
 
@@ -184,7 +192,8 @@ secure = SecurePath('/etc/trapninja')
 # Safe file operations
 try:
     path = secure.safe_join('config.json')  # Returns validated path
-    content = secure.safe_open('config.json', 'r').read()
+    with secure.safe_open('config.json', 'r') as stream:
+        content = stream.read()
 except PathTraversalError as e:
     logger.error(f"Path traversal attempt: {e}")
 ```
@@ -219,23 +228,22 @@ kdf = PBKDF2HMAC(
 
 ### Migration Note
 
-Existing encrypted credentials will need to be re-encrypted after updating, as the new iteration count is incompatible with the old one. This is by design - the old credentials used weaker protection.
+The current credential store uses 600,000 iterations. A store encrypted by an
+older implementation with different derivation parameters may not decrypt.
+Back up the original encrypted file with restrictive permissions before any
+migration and retain a tested rollback. `trapninja snmpv3 list-users` lists
+metadata; it does **not** export passphrases or provide a recoverable credential
+backup. Do not delete the credential file based on that output. Re-provision
+users from the approved secret source using the interactive add-user workflow
+described in [SNMPV3_CREDENTIALS.md](SNMPV3_CREDENTIALS.md).
 
-To re-encrypt credentials:
-```bash
-# Export existing credentials
-trapninja snmpv3 list-users > credentials_backup.txt
-
-# Remove old credentials
-rm /etc/trapninja/snmpv3_credentials.json
-
-# Re-add credentials (will use new iteration count)
-trapninja snmpv3 add-user ...
-```
+Engine IDs are public SNMP identifiers, not secret passwords. The current store
+derives its Fernet key from the engine ID, so file permissions and access control
+remain essential; encryption alone does not provide an independent secret.
 
 ## Security Module Reference
 
-The new `security.py` module provides utilities for security-sensitive operations:
+The `security.py` module provides utilities for security-sensitive operations:
 
 ### Path Security
 
@@ -293,14 +301,16 @@ is_secure, warning = validate_kdf_parameters(
 
 ## Security Testing
 
-After applying these fixes, run the security scanner again. Expected results:
+After deployment, rerun the security scanner and confirm the following
+dispositions. These are review recommendations, not automatically updated
+scanner statuses:
 
 | Finding | Expected Status |
 |---------|-----------------|
-| CWE-284 (Bind to 0.0.0.0) | Fixed - Configurable bind address |
+| CWE-284 (Bind to 0.0.0.0) | Configurable; verify the deployed bind address and firewall |
 | CWE-327 (MD5/SHA1/DES in SNMP) | Accepted standards-compatibility exception; warning retained |
 | CWE-327 (3DES implemented with DES) | Fixed by rejecting the unsupported/misimplemented setting |
-| CWE-327 (HA message MD5) | Fixed with required HMAC-SHA-256 and TLS 1.3 mutual authentication |
+| CWE-327 (HA message MD5) | Fixed with required HMAC-SHA-256; TLS 1.3 mutual authentication is enabled by default |
 | CWE-916 (HA message checksum) | CWE misclassification; actual unkeyed-authentication flaw fixed |
 | CWE-916 (config drift checksums) | CWE misclassification; checksums are not password hashes, now SHA-256 |
 | CWE-23 (local SNMPv3 diagnostic file input) | False positive; path is intentionally selected by a local CLI user |

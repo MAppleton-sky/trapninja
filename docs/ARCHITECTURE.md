@@ -1,7 +1,11 @@
 # TrapNinja Architecture
 
-**Version:** 0.10.0
+**Version:** 0.12.0
 **Last Updated:** November 2026
+
+**Feature in progress:** [Named trap capture sessions](TRAP_CAPTURE.md) describes
+independent production/lab recording (Phase 1), inspection/archive/retention
+(Phase 2) and the proposed later lab replay workflow.
 
 ---
 
@@ -33,15 +37,15 @@
 
 ## Overview
 
-TrapNinja is a high-performance SNMP trap forwarding system designed for telecommunications environments requiring 99.999% availability. The system captures SNMP traps from multi-vendor network equipment and intelligently routes them to specialized Network Operations Centers (NOCs) based on configurable rules.
+TrapNinja is an SNMP trap forwarding system designed for telecommunications environments with a 99.999% availability objective. That figure is a target, not a measured or guaranteed service level. The system captures SNMP traps from multi-vendor network equipment and routes them to Network Operations Centers (NOCs) based on configured rules.
 
 **Primary Users:** Network Operations Teams (Voice NOC, Broadband NOC, Transmission NOC, Core Network Team)
 
 **Key Capabilities:**
-- High-throughput packet processing (10,000+ traps/second sustained, 100,000+ burst)
-- Primary/Secondary high-availability with sub-3-second automatic failover
+- High-throughput packet processing (throughput and burst figures are targets; see [Performance Targets](#performance-targets))
+- Primary/Secondary high-availability with a sub-3-second failover target
 - Service-based routing to specialized NOCs by IP or OID patterns
-- Zero trap loss during monitoring system outages via Redis-based caching and replay
+- Best-effort recovery of eligible cached traps during monitoring outages; cache and replay do not guarantee zero loss
 - SNMPv3 decryption and conversion to SNMPv2c
 - Prometheus-compatible metrics for comprehensive monitoring
 
@@ -68,12 +72,12 @@ Telecommunications networks generate thousands of SNMP traps per second from div
   - Blocking noisy or irrelevant trap sources at the forwarder level
   - Replaying cached traps during monitoring system outages
   - Decrypting SNMPv3 traps for legacy monitoring system compatibility
-- **Non-Functional Requirements:**
-  - **Availability:** 99.999% uptime (5 nines) with automatic failover
-  - **Performance:** 10,000+ traps/second sustained, 100,000+ burst handling
-  - **Latency:** Sub-millisecond forwarding latency
-  - **Scalability:** Horizontal scaling via additional HA pairs
-  - **Security:** SNMPv3 decryption, credential management, no trap data persistence beyond cache window
+- **Non-Functional Targets (not verified service guarantees):**
+  - **Availability:** 99.999% objective with automatic failover
+  - **Performance:** 10,000+ traps/second sustained and 100,000+ burst handling are target figures
+  - **Latency:** Sub-millisecond forwarding latency is a target
+  - **Scalability:** Horizontal scaling via additional HA pairs is a deployment goal
+  - **Security:** SNMPv3 decryption and encrypted credential storage; cache retention is configurable
 - **Integration Points:** Network Elements (Cisco, Nokia, etc.), NOC Monitoring Systems, Prometheus/Grafana, Redis Cache
 
 ---
@@ -114,7 +118,7 @@ graph TD
     Nokia -.->|"UDP 162<br/>SNMP Traps"| Secondary
     OtherNE -.->|"UDP 162<br/>SNMP Traps"| Secondary
 
-    Primary <-->|"TCP 60006<br/>HA Heartbeat and config sync"| Secondary
+    Primary <-->|"TCP 60006<br/>TLS 1.3 by default; authenticated HA/config-sync messages"| Secondary
     Primary -->|"Redis Streams<br/>Trap Caching"| Redis
     Secondary -->|"Redis Streams<br/>Trap Caching"| Redis
 
@@ -149,19 +153,19 @@ graph TD
         subgraph CaptureLayer ["Capture Layer"]
             eBPF["⚡ eBPF Capture<br/>ebpf.py<br/>Kernel-space filtering"]
             SocketCapture["🔌 Socket Capture<br/>network.py<br/>UDP listeners"]
-            SniffCapture["📡 Scapy Sniff<br/>network.py<br/>libpcap fallback"]
+            SniffCapture["📡 Scapy Sniff<br/>core/capture.py<br/>libpcap"]
         end
 
         subgraph ProcessingLayer ["Processing Layer"]
             PacketQueue[("📥 Packet Queue<br/>200K capacity<br/>queue.Queue")]
-            Workers["⚙️ Packet Workers<br/>worker.py<br/>2x CPU threads"]
-            Parser["🔍 SNMP Parser<br/>parser.py<br/>Fast-path + slow-path"]
-            Forwarder["📤 Forwarder<br/>forwarder.py<br/>Socket pooling"]
+            Workers["⚙️ Packet Workers<br/>processing/worker.py<br/>up to 2x CPU, max 32"]
+            Parser["🔍 SNMP Parser<br/>processing/parser.py<br/>Fast-path + slow-path"]
+            Forwarder["📤 Forwarder<br/>processing/forwarder.py<br/>Socket pooling"]
         end
 
         subgraph FilteringLayer ["Filtering & Routing"]
-            IPFilter["🚫 IP Filter<br/>config.py<br/>blocked_ips.json"]
-            OIDFilter["🚫 OID Filter<br/>config.py<br/>blocked_traps.json"]
+            IPFilter["🚫 IP Filter<br/>processing/packet_handler.py<br/>blocked_ips.json"]
+            OIDFilter["🚫 OID Filter<br/>processing/packet_handler.py<br/>blocked_traps.json"]
             Redirection["🔀 Redirection<br/>redirection.py<br/>IP/OID routing"]
         end
 
@@ -174,7 +178,7 @@ graph TD
         subgraph CacheLayer ["Cache Layer"]
             TrapCache["💾 Trap Cache<br/>redis_backend.py<br/>Rolling retention"]
             ReplayEngine["⏪ Replay Engine<br/>replay.py<br/>Rate-limited replay"]
-            FailoverReplay["🔄 Failover Replay<br/>failover/manager.py<br/>Gap detection"]
+            FailoverReplay["🔄 CLI Gap Tracker<br/>cache/failover/manager.py<br/>Separate from HA replay"]
         end
 
         subgraph StatsLayer ["Statistics & Metrics"]
@@ -183,7 +187,7 @@ graph TD
         end
 
         subgraph CLILayer ["CLI & Control"]
-            CLIParser["⌨️ CLI Parser<br/>cli/parser.py<br/>Argument handling"]
+            CLIParser["⌨️ CLI Parser<br/>cli/parsers/<br/>Argument handling"]
             ControlSocket["🔌 Control Socket<br/>control.py<br/>Unix socket IPC"]
         end
 
@@ -194,9 +198,9 @@ graph TD
     end
 
     subgraph ExternalDeps ["External Dependencies"]
-        Redis[("💾 Redis 5.0+<br/>Streams API")]
+        Redis[("💾 Redis 5.0.3<br/>Streams API")]
         Destinations["📡 NOC Destinations<br/>UDP 162"]
-        PeerNode["🔄 HA Peer Node<br/>TCP 60006"]
+        PeerNode["🔄 HA Peer Node<br/>TCP 60006<br/>TLS 1.3 by default"]
     end
 
     eBPF --> PacketQueue
@@ -247,19 +251,19 @@ graph TD
 
 TrapNinja is implemented as a Python 3.12 application with modular architecture for maintainability and performance. The system is organized into distinct layers:
 
-**Capture Layer:** Three capture methods with automatic fallback hierarchy. eBPF provides kernel-space filtering for maximum performance (30k+ traps/sec), Socket capture uses UDP listeners for standard operation (10k+ traps/sec), and Scapy Sniff provides libpcap-based fallback for compatibility (5k+ traps/sec). Only ONE capture method runs at a time to prevent packet duplication.
+**Capture Layer:** eBPF is attempted when available and not explicitly bypassed; otherwise the configured socket or sniff capture path is used. Throughput figures sometimes associated with these modes are targets, not verified guarantees. Only one capture method is intended to run at a time.
 
-**Processing Layer:** A thread-safe queue with 200,000 packet capacity buffers incoming traps for processing by worker threads (2x CPU cores, up to 32). The SNMP parser implements a fast-path for SNMPv2c (direct byte scanning) and slow-path for SNMPv1/complex packets. The forwarder uses socket pooling for efficient connection reuse.
+**Processing Layer:** A thread-safe queue defaults to 200,000 packets. The service starts up to 32 workers (twice the CPU count, capped at 32). The SNMP parser implements a fast path for SNMPv2c and a full parsing path for other packets. The forwarder uses a socket pool when raw sockets are available.
 
 **Filtering & Routing Layer:** Configuration-driven filtering blocks unwanted IPs and OIDs. The redirection engine routes traps to specialized destinations based on source IP or trap OID patterns, enabling service-based routing to different NOC teams.
 
-**High Availability Layer:** The HA Cluster manages PRIMARY/SECONDARY state with automatic failover. Config Sync ensures shared configurations remain synchronized between nodes. The state machine handles transitions with split-brain detection and resolution.
+**High Availability Layer:** The HA Cluster manages PRIMARY/SECONDARY state with automatic failover. The state machine aims to keep exactly one node forwarding, but this is not an availability guarantee. Peer traffic uses TLS 1.3 by default; disabling TLS with `tls_enabled: false` leaves mandatory shared-secret HMAC authentication and replay protection enabled but makes the connection unencrypted. The shared secret must be at least 32 bytes. Config Sync synchronizes selected shared configuration files.
 
-**Cache Layer:** Redis Streams-based trap caching with configurable retention (default 2 hours) enables replay during monitoring outages. The Failover Replay system automatically detects gaps during HA transitions and replays missed traps.
+**Cache Layer:** Redis Streams-based trap caching with configurable retention (default 2 hours) provides a best-effort replay source. Cache writes run synchronously in packet-processing workers after forwarding, or on secondary nodes that do not forward. HA failover replay is conditional on cache availability and cached entries; it does not guarantee that every missed trap can be recovered. The separate CLI failover tracker is not a live forwarding record.
 
-**Statistics & Metrics Layer:** Granular statistics track per-IP, per-OID, and per-destination metrics. Prometheus-format metrics are exported for integration with monitoring dashboards.
+**Statistics & Metrics Layer:** Node-local granular statistics track per-IP, per-OID, and per-destination metrics. Prometheus-format metrics are exported for monitoring integration; statistics are not synchronized between HA peers.
 
-**SNMPv3 Layer:** Decryption engine handles AES/DES encrypted SNMPv3 traps, converting them to SNMPv2c for legacy system compatibility. Credential store manages engine ID to user mappings.
+**SNMPv3 Layer:** The decryption engine handles supported encrypted SNMPv3 traps, and the credential store manages engine-ID/user mappings. Decryption/conversion depends on valid credentials and configured protocols.
 
 ---
 
@@ -288,9 +292,9 @@ sequenceDiagram
 
     alt SECONDARY Mode
         HA-->>Worker: False
-        Worker->>Cache: Store trap
+        Worker->>Cache: Store trap synchronously (if enabled)
         Worker-->>Worker: Increment ha_blocked
-        Note over Worker: Drop packet
+        Note over Worker: Do not forward
     else PRIMARY Mode
         HA-->>Worker: True
         Worker->>Filter: Check blocked_ips
@@ -305,13 +309,13 @@ sequenceDiagram
             alt OID Blocked
                 Filter-->>Worker: BLOCKED
             else OID Allowed
-                Worker->>Cache: Store trap async
-                Cache-->>Redis: XADD stream
                 Worker->>Fwd: forward_packet
                 Fwd->>NOC: UDP 162 Forwarded Trap
                 NOC-->>Fwd: ACK implicit
                 Fwd-->>Worker: ForwardingResult
                 Worker-->>Worker: Increment forwarded
+                Worker->>Cache: Store trap synchronously (if enabled)
+                Cache-->>Redis: XADD stream
             end
         end
     end
@@ -325,28 +329,28 @@ sequenceDiagram
 ## Technology Stack
 
 **Runtime & Languages:**
-- Python 3.12 (with `-O` optimization flag for production)
+- Python 3.12+ (production uses `-O`)
 - Scapy 2.5+ (packet capture and parsing)
-- BCC/eBPF (kernel-space packet acceleration on Linux 4.4+)
+- BCC/eBPF (kernel-space packet acceleration; availability depends on OS/kernel packaging)
 
 **Data Storage:**
-- Redis 5.0.3+ (Streams API for trap caching)
+- Redis 5.0.3 (Streams API for trap caching; retention trimming must remain Redis 5 compatible)
 - JSON files (configuration persistence)
 
 **Infrastructure:**
-- RHEL 8.x / CentOS 8 / Rocky Linux 8 (production OS)
+- RHEL 8/9 (production target)
 - systemd (service management)
 - Ansible (deployment automation, playbooks maintained in a separate repository)
 
 **Networking:**
 - Raw sockets (high-performance forwarding)
 - UDP port 162 (SNMP trap reception)
-- TCP port 60006 (HA heartbeat and config synchronisation)
+- TCP port 60006 (HA heartbeat and config synchronisation; TLS 1.3 enabled by default)
 
 **Monitoring & Security:**
 - Prometheus (metrics export)
-- HMAC-SHA256 (HA message authentication)
-- SNMPv3 AES/DES decryption (pysnmp, cryptography)
+- HMAC-SHA256 (mandatory HA message authentication and replay checks; TLS 1.3 enabled by default)
+- SNMPv3 decryption (pysnmp and PyCryptodome)
 
 ---
 
@@ -386,7 +390,7 @@ sequenceDiagram
 │   │                                                                  │     │
 │   │  5. Determine Destinations                                       │     │
 │   │                                                                  │     │
-│   │  6. Update Granular Statistics (per-IP, per-OID)                │     │
+│   │  6. Record outcome statistics; cache synchronously after forward │     │
 │   └─────────────────────────────────────────────────────────────────┘     │
 └───────────────────────────────────────────────────────────────────────────┘
                         │
@@ -401,7 +405,7 @@ sequenceDiagram
 ┌───────────────────────────────────────────────────────────────────────────┐
 │                          FORWARDING LAYER                                  │
 │                                                                            │
-│   forward_packet() - Single forwarding function                            │
+│   forward_packet() - Shared forwarding function                             │
 │   Source Port: FORWARD_SOURCE_PORT (10162) - prevents re-capture          │
 │                                                                            │
 │   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐                    │
@@ -420,7 +424,7 @@ sequenceDiagram
    ┌─────────────────┐            ┌─────────────────┐
    │    TrapNinja    │◄──────────►│    TrapNinja    │
    │    (ACTIVE)     │  Heartbeat │    (STANDBY)    │
-   │                 │  (TCP/UDP) │                 │
+   │                 │ (TCP/TLS)  │                 │
    │  is_forwarding  │            │  is_forwarding  │
    │     = True      │            │     = False     │
    │                 │            │                 │
@@ -441,7 +445,7 @@ sequenceDiagram
 | SECONDARY | False | Caches traps, pulls configs, monitors primary |
 | STANDALONE | True | No HA, forwards all traps |
 | INITIALIZING | False | Starting up, no forwarding |
-| FAILOVER | True (transitioning) | Becoming PRIMARY |
+| FAILOVER | False | Transitioning before becoming PRIMARY |
 | SPLIT_BRAIN | False | Both nodes detected as primary |
 | ERROR | False | Error state, no forwarding |
 
@@ -449,54 +453,43 @@ sequenceDiagram
 
 ## Config Synchronisation
 
-**Shared configs** (synced between nodes):
+**Shared configs** (synced between nodes by HA Config Sync):
 - `destinations.json`
 - `blocked_ips.json`
 - `blocked_traps.json`
 - `redirected_*.json`
 
-**Local configs** (not synced):
+**Node-local configs** (not synced):
 - `ha_config.json`
 - `cache_config.json`
-- `stats_config.json`
 - `listen_ports.json`
+- `capture_config.json`
+- `shadow_config.json`
+
+Statistics are node-local. The daemon constructs the granular statistics collector with built-in defaults and takes its global labels from `metrics_config.json`; it does not load `stats_config.json`. `sync_config.json` is also not loaded by daemon startup. Do not rely on either file to change runtime behavior.
 
 ---
 
 ## Capture Mode Selection
 
-TrapNinja supports three capture modes, tried in order:
-
-1. **eBPF** (highest performance): Kernel-space filtering
-   - Requires: root, BCC library, kernel 4.4+
-   - Performance: 30k+ traps/sec, ~20% CPU
-
-2. **Socket** (standard): UDP socket listeners
-   - Requires: port binding capability
-   - Performance: 10k+ traps/sec, ~40% CPU
-
-3. **Sniff** (fallback): Scapy packet capture
-   - Requires: raw socket capability (usually root)
-   - Performance: 5k+ traps/sec, ~60% CPU
+The service first attempts eBPF capture unless parallel/shadow/mirror mode
+forces sniffing. If eBPF is unavailable or fails, standard capture uses the
+configured socket or sniff mode (`auto` currently selects sniff). Performance
+depends on the environment and is not guaranteed.
 
 ### Critical: Single Capture Method
 
 Only ONE capture method runs at a time. Running multiple methods simultaneously causes packet duplication.
 
-```python
-# In service.py - capture mode selection
-if capture_mode == "ebpf" and ebpf_available():
-    start_ebpf_capture()  # ONLY eBPF
-elif capture_mode == "socket":
-    start_all_udp_listeners()  # ONLY socket
-elif capture_mode == "sniff":
-    cleanup_udp_sockets()  # Ensure no sockets running
-    start_sniff()  # ONLY sniff
-```
+The capture implementation is in `core/service_init.py` and
+`core/capture.py`; `CAPTURE_MODE` accepts `auto`, `socket`, or `sniff`.
 
 ---
 
 ## Data Model
+
+The diagram is a conceptual view of runtime data relationships, not a
+relational database schema.
 
 ```mermaid
 erDiagram
@@ -581,10 +574,7 @@ erDiagram
     SNMPV3_CREDENTIAL {
         string engine_id PK
         string username PK
-        string auth_protocol
-        string auth_key
-        string priv_protocol
-        string priv_key
+        string encrypted_credentials
     }
 
     PACKET_DATA ||--o{ PARSED_TRAP : parses_to
@@ -609,7 +599,7 @@ erDiagram
 6. **CACHE_ENTRY** stores traps in Redis Streams for replay capability
 7. **HA_STATE** tracks cluster state for coordinated failover
 8. **IP_STATS/OID_STATS** collect granular metrics for monitoring dashboards
-9. **SNMPV3_CREDENTIAL** stores decryption credentials per engine ID
+9. **SNMPV3_CREDENTIAL** stores an encrypted credential record keyed by engine ID and user
 
 ---
 
@@ -620,17 +610,18 @@ erDiagram
 ```
 trapninja/
 ├── src/                              # DEPLOYABLE CODE
-│   ├── trapninja.py                  # Main entry point
+│   ├── trapninja.py                  # Application entry point
 │   ├── VERSION                       # Version file (read by code)
 │   ├── trapninja/                    # Python package (18 top-level modules)
 │   │   ├── __init__.py               # Package exports
-│   │   ├── __version__.py            # Reads VERSION file, feature flags
+│   │   ├── __version__.py            # Reads VERSION file
 │   │   ├── main.py                   # CLI entry point
 │   │   ├── service.py                # Main service orchestration
 │   │   ├── config.py                 # Configuration loading
 │   │   ├── daemon.py                 # Daemon management
-│   │   ├── network.py                # Network/UDP listener logic
+│   │   ├── network.py                # Network/UDP listener and queue integration
 │   │   ├── ebpf.py                   # eBPF acceleration module
+│   │   ├── replay_engine.py          # Legacy replay orchestration
 │   │   ├── shadow.py                 # Shadow/mirror mode logic
 │   │   ├── control.py                # Unix socket control interface
 │   │   ├── control_handlers.py       # Extracted control socket handlers
@@ -640,8 +631,9 @@ trapninja/
 │   │   ├── diagnostics.py            # System diagnostics
 │   │   ├── snmpv3_decryption.py      # SNMPv3 decryption engine
 │   │   ├── snmpv3_credentials.py     # SNMPv3 credential management
+│   │   ├── snmpv3_generator.py       # SNMPv3 test packet generation
 │   │   │
-│   │   ├── cache/                    # Redis caching (6 files)
+│   │   ├── cache/                    # Redis caching and replay
 │   │   │   ├── __init__.py
 │   │   │   ├── redis_backend.py      # TrapCache, RetentionManager
 │   │   │   ├── replay.py             # ReplayEngine
@@ -651,7 +643,7 @@ trapninja/
 │   │   │       ├── manager.py        # FailoverReplayManager
 │   │   │       └── tracker.py        # FailoverTracker
 │   │   │
-│   │   ├── cli/                      # CLI command modules (19 files + parsers/ package)
+│   │   ├── cli/                      # CLI command modules and parsers/
 │   │   │   ├── __init__.py
 │   │   │   ├── command_base.py       # Generic config managers
 │   │   │   ├── registry.py           # Declarative command registry
@@ -670,7 +662,7 @@ trapninja/
 │   │   │   ├── sync_commands.py      # Config sync
 │   │   │   ├── failover_commands.py  # Failover replay
 │   │   │   ├── metrics_commands.py   # Metrics display
-│   │   │   └── parsers/              # Modular argument parser definitions (14 files)
+│   │   │   └── parsers/              # Modular argument parser definitions
 │   │   │       ├── __init__.py       # create_argument_parser() assembly
 │   │   │       ├── base.py           # Formatters, type validators, TrapNinjaArgumentParser
 │   │   │       ├── daemon.py         # daemon subcommands
@@ -684,9 +676,10 @@ trapninja/
 │   │   │       ├── shadow.py         # shadow subcommands
 │   │   │       ├── failover.py       # failover subcommands
 │   │   │       ├── sync.py           # sync subcommands
+│   │   │       ├── replay.py         # replay subcommands
 │   │   │       └── legacy.py         # hidden backward-compatible flat flags
 │   │   │
-│   │   ├── core/                     # Types, constants, exceptions (8 files)
+│   │   ├── core/                     # Types, constants, exceptions
 │   │   │   ├── __init__.py
 │   │   │   ├── constants.py          # FORWARD_SOURCE_PORT, etc.
 │   │   │   ├── exceptions.py         # TrapNinjaError, etc.
@@ -696,47 +689,45 @@ trapninja/
 │   │   │   ├── capture.py            # Capture mode handling
 │   │   │   └── fragmentation.py      # Packet fragmentation
 │   │   │
-│   │   ├── ha/                       # High Availability (9 files)
+│   │   ├── ha/                       # High Availability
 │   │   │   ├── __init__.py
 │   │   │   ├── api.py                # Public HA API
 │   │   │   ├── cluster.py            # HACluster implementation
 │   │   │   ├── config.py             # HAConfig dataclass
 │   │   │   ├── messages.py           # HAMessage types
 │   │   │   ├── state.py              # HAState enum
+│   │   │   ├── transport.py          # TLS peer transport
 │   │   │   └── sync/                 # Config synchronisation
 │   │   │       ├── __init__.py
 │   │   │       ├── config_bundle.py  # SharedConfig types
 │   │   │       └── manager.py        # ConfigSyncManager
 │   │   │
-│   │   ├── metrics/                  # Prometheus metrics (4 files)
+│   │   ├── metrics/                  # Prometheus metrics
 │   │   │   ├── __init__.py
 │   │   │   ├── collector.py          # Metrics collection
 │   │   │   ├── config.py             # Metrics configuration
 │   │   │   └── exporter.py           # Prometheus textfile/JSON export
 │   │   │
-│   │   ├── processing/               # Packet processing (7 files)
+│   │   ├── processing/               # Packet processing and instrumentation
 │   │   │   ├── __init__.py
 │   │   │   ├── parser.py             # Fast SNMP parsing
 │   │   │   ├── forwarder.py          # Packet forwarding + SocketPool
 │   │   │   ├── worker.py             # Processing workers
 │   │   │   ├── stats.py              # Processing statistics
+│   │   │   ├── pipeline_timing.py    # Optional latency instrumentation
 │   │   │   ├── config_cache.py       # Configuration caching
 │   │   │   └── packet_handler.py     # Refactored packet handling
 │   │   │
-│   │   └── stats/                    # Statistics collection (4 files)
+│   │   ├── snmpv3/                   # SNMPv3 protocol utilities
+│   │   │   ├── __init__.py
+│   │   │   └── ber.py                # BER parsing
+│   │   │
+│   │   └── stats/                    # Node-local statistics collection
 │   │       ├── __init__.py
 │   │       ├── collector.py          # GranularStatsCollector
 │   │       ├── models.py             # IPStats, OIDStats, etc.
-│   │       └── api.py                # Query API
+│   │       └── api.py                # Statistics query API
 │   │
-│   └── config.example/              # Example configurations
-│       ├── trapninja.json
-│       ├── cache_config.json
-│       ├── capture_config.json
-│       ├── diagnostics_config.json
-│       ├── ha_config.json
-│       └── metrics_config.json
-│
 ├── dev/                              # DEVELOPMENT FILES (not deployed)
 │   ├── CHANGELOG.md
 │   ├── requirements.txt
@@ -759,15 +750,16 @@ trapninja/
 
 ### Package Summary
 
-| Package | Files | Purpose |
-|---------|-------|---------|
-| `cache/` | 6 | Redis-based trap caching with failover replay |
-| `cli/` | 19 + 14 (parsers/) | Command-line interface modules and modular argument parsers |
-| `core/` | 8 | Shared constants, types, exceptions, optional module registry |
-| `ha/` | 9 | High availability with config sync |
-| `metrics/` | 4 | Prometheus-compatible metrics collection and export |
-| `processing/` | 7 | High-performance packet processing pipeline |
-| `stats/` | 4 | Granular per-IP/OID statistics |
+| Package | Purpose |
+|---------|---------|
+| `cache/` | Redis-based trap caching and replay |
+| `cli/` | Command-line interface modules and modular argument parsers |
+| `core/` | Shared constants, types, exceptions, optional module registry |
+| `ha/` | High availability with config sync |
+| `metrics/` | Prometheus-compatible metrics collection and export |
+| `processing/` | Packet processing pipeline and instrumentation |
+| `snmpv3/` | SNMPv3 protocol utilities |
+| `stats/` | Node-local granular per-IP/OID statistics |
 
 ---
 
@@ -780,7 +772,7 @@ trapninja/
 | `config.py` | Load/save configuration, define paths and constants |
 | `daemon.py` | Process daemonization, PID management, subprocess spawning |
 | `service.py` | Main service loop, component initialization, capture mode selection |
-| `network.py` | UDP listeners, packet queue (200K capacity), Scapy capture integration |
+| `network.py` | UDP listeners and packet-queue integration |
 | `ebpf.py` | eBPF kernel-space packet acceleration |
 | `shadow.py` | Shadow/mirror mode for parallel testing without forwarding |
 | `redirection.py` | IP and OID-based trap routing to alternate destinations |
@@ -803,13 +795,13 @@ Redis-based trap storage with rolling retention for replay during monitoring out
 | `redis_backend.py` | TrapCache class, Redis Streams operations, RetentionManager |
 | `replay.py` | ReplayEngine with rate limiting and filtering |
 | `failover/detector.py` | GapDetector for identifying outage windows |
-| `failover/manager.py` | FailoverReplayManager for automatic gap replay |
+| `failover/manager.py` | CLI failover tracking and manual gap replay |
 | `failover/tracker.py` | FailoverTracker for state persistence |
 
 **Key Classes:**
 - `TrapCache` - Store and retrieve traps by destination
 - `ReplayEngine` - Time-windowed replay with rate control
-- `FailoverReplayManager` - Automatic replay when becoming PRIMARY
+- `FailoverReplayManager` - CLI tracking and replay functions (separate from HA-promotion replay)
 
 #### `cli/` - Command Line Interface
 
@@ -901,14 +893,14 @@ High-performance packet handling pipeline.
 | `parser.py` | Fast SNMP parsing with direct byte scanning |
 | `forwarder.py` | `SocketPool` for connection reuse, raw socket forwarding |
 | `worker.py` | `PacketWorker` threads, batch processing |
-| `stats.py` | `ProcessingStats` with lock-free atomic counters |
+| `stats.py` | `ProcessingStats` counters and processing windows |
 | `config_cache.py` | Configuration caching for hot-path performance |
 | `packet_handler.py` | Refactored packet handling logic |
 
 **Key Features:**
-- Fast-path optimization for SNMPv2c (5-10x faster)
-- Socket pooling reduces connection overhead
-- Lock-free statistics using Python GIL guarantees
+- Fast-path optimization for SNMPv2c
+- Socket pooling reduces socket creation overhead where raw sockets are available
+- Statistics update in-process; performance is workload- and environment-dependent
 
 #### `stats/` - Granular Statistics
 
@@ -916,15 +908,15 @@ Per-IP, per-OID, and per-destination statistics collection.
 
 | Module | Purpose |
 |--------|---------|
-| `collector.py` | `GranularStatsCollector`, periodic export, LRU bounds |
+| `collector.py` | `GranularStatsCollector`, file export, LRU bounds |
 | `models.py` | `IPStats`, `OIDStats`, `DestinationStats`, `RateTracker` |
-| `api.py` | Query functions for CLI and REST API integration |
+| `api.py` | Statistics query functions |
 
 **Key Features:**
 - Per-source IP: trap counts, rates, top OIDs, peak rates
 - Per-OID: trap counts, rates, unique source count
 - Per-destination: forward counts, failure rates
-- Memory-bounded with LRU eviction
+- Per-entity limits with LRU eviction; total process memory is not a hard bound
 - Prometheus and JSON export
 
 ---
@@ -966,12 +958,14 @@ Site-specific configurations are stored separately, normally under `/etc/trapnin
 ├── redirected_destinations.json  # Redirect targets
 ├── ha_config.json            # HA settings
 ├── cache_config.json         # Redis cache settings
-├── capture_config.json       # Capture mode settings
+├── capture_config.json       # Fragment reassembly settings
 ├── shadow_config.json        # Shadow mode settings
-├── stats_config.json         # Statistics settings
-├── sync_config.json          # Sync settings
-└── listen_ports.json         # UDP ports to listen on
+├── listen_ports.json         # UDP ports to listen on
+├── metrics_config.json       # Metrics output and labels
+└── diagnostics_config.json  # Optional pipeline timing
 ```
+
+`stats_config.json` and `sync_config.json` are not loaded by the daemon and are not listed as runtime configuration files. Granular statistics use fixed collector defaults (10,000 IPs, 5,000 OIDs, 100 destinations) and inherit global labels from `metrics_config.json`.
 
 ### Directory Purposes
 
@@ -979,10 +973,9 @@ Site-specific configurations are stored separately, normally under `/etc/trapnin
 |-----------|---------|-----------|
 | `src/` | Production code | Yes |
 | `src/trapninja/` | Python package | Yes |
-| `config.example/` | Example configs | No |
+| `config.example/` | Example configurations | No |
 | `dev/` | Development files | No |
 | `docs/` | Documentation | No |
-| `config.example/` | Example configurations | No |
 
 ### Deployment Automation
 
@@ -1018,16 +1011,17 @@ HA state is checked when processing packets, not when queuing:
 - Eliminates race conditions during state changes
 - SECONDARY nodes cache traps for potential failover replay
 
-### 3. Lock-Free Statistics
+### 3. Node-Local Statistics
 
-Uses Python GIL guarantees for atomic counter operations:
-- No mutex overhead in hot paths
-- Thread-safe increment operations
-- Minimal latency impact
+Granular statistics are maintained independently on each node. The collector
+updates counters and per-entity state in process; exports and stale-entry
+cleanup run separately. Cross-node statistics synchronization is not
+implemented.
 
 ### 4. Raw Socket Forwarding
 
-Primary forwarding uses raw sockets (6-10x faster than Scapy):
+Primary forwarding prefers raw sockets when available. Any claimed speedup
+relative to Scapy is environment-dependent and is not guaranteed:
 - Direct kernel interface
 - Minimal packet construction overhead
 - Falls back to Scapy when raw sockets unavailable
@@ -1060,12 +1054,14 @@ Each major feature is a self-contained package:
 
 | Metric | Target | Notes |
 |--------|--------|-------|
-| Throughput | 10,000+ traps/sec | Sustained, with eBPF: 30k+ |
+| Throughput | 10,000+ traps/sec | Target only; validate with representative load tests |
 | Queue Capacity | 200,000 packets | Handles alarm floods |
-| Failover Time | <3 seconds | Typical: 1-2 seconds |
-| Memory | <500MB | Typical operation |
-| CPU (with eBPF) | <30% | At 10k traps/sec |
-| Drop Rate | <0.1% | Target: zero drops |
+| Failover Time | <3 seconds | Target; depends on configuration and environment |
+| Memory | <500MB | Target; measure under deployment workload |
+| CPU (with eBPF) | <30% | Target at 10k traps/sec; not verified here |
+| Drop Rate | <0.1% | Target; not a guarantee |
+
+These are engineering goals, not published benchmark results or availability guarantees.
 
 ---
 
@@ -1105,7 +1101,7 @@ graph TD
     VIP -->|"UDP 162"| Primary
     VIP -.->|"UDP 162"| Secondary
 
-    Primary <-->|"TCP 60006<br/>Heartbeat and config sync"| Secondary
+    Primary <-->|"TCP 60006<br/>TLS 1.3 by default; authenticated heartbeat and config sync"| Secondary
     Primary --> PrimaryRedis
     Secondary --> SecondaryRedis
 
@@ -1148,8 +1144,11 @@ graph TD
 | Memory | 2 GB | 4+ GB |
 | Disk | 10 GB | 50+ GB (for cache) |
 | Network | 1 Gbps | 10 Gbps |
-| OS | RHEL 8.x | RHEL 8.10 |
-| Python | 3.9+ | 3.9 with -O flag |
+| OS | RHEL 8/9 | RHEL 8/9 |
+| Python | 3.12+ | Python 3.12 with `-O` in production |
+
+Resource figures are planning recommendations, not measured minimums; validate
+them with representative deployment loads.
 
 ---
 
@@ -1177,6 +1176,7 @@ trapninja daemon stop
 trapninja daemon restart
 trapninja daemon status
 trapninja daemon foreground
+trapninja --debug daemon foreground  # Enable debug logging
 trapninja daemon config [--validate]
 trapninja daemon queue-stats
 ```
@@ -1196,6 +1196,9 @@ trapninja config redirect-dests [--json]
 trapninja config listen-ports [--json]
 trapninja config validate
 ```
+
+`trapninja daemon config --validate` is accepted for compatibility; prefer
+`trapninja config validate` for new usage.
 
 ---
 
@@ -1287,7 +1290,7 @@ trapninja stats oid <OID> [--sources N]
 trapninja stats destinations
 trapninja stats dashboard
 trapninja stats export [-f json|prometheus] [-o FILE]
-trapninja stats reset
+trapninja --yes stats reset
 trapninja stats debug
 ```
 
@@ -1298,6 +1301,7 @@ Sort options: `total` (default), `rate`, `peak`, `blocked`, `recent`.
 ### `metrics` — Prometheus Metrics Configuration
 
 ```
+trapninja metrics show [--json] [--pretty]
 trapninja metrics config
 trapninja metrics set-dir <DIRECTORY>
 trapninja metrics add-label --name <NAME> --value <VALUE>
@@ -1351,8 +1355,8 @@ Key metrics exposed:
 | `trapninja_traps_blocked_total` | Counter | Total traps blocked |
 | `trapninja_traps_redirected_total` | Counter | Total traps redirected |
 | `trapninja_queue_depth` | Gauge | Current packet queue depth |
-| `trapninja_ha_state` | Gauge | HA state (1=PRIMARY, 2=SECONDARY) |
-| `trapninja_ha_forwarding` | Gauge | Forwarding enabled (1=yes, 0=no) |
+| `trapninja_ha_is_primary` | Gauge | Whether this node is PRIMARY (1/0) |
+| `trapninja_ha_is_forwarding` | Gauge | Whether this node is actively forwarding (1/0) |
 
 ---
 
@@ -1364,7 +1368,8 @@ Key constants in `core/constants.py`:
 FORWARD_SOURCE_PORT = 10162  # Distinct from trap port 162
 DEFAULT_TRAP_PORT = 162
 DEFAULT_QUEUE_SIZE = 200000
-WORKER_COUNT = cpu_count() * 2
+MAX_QUEUE_SIZE = 500000
+# Startup selects min(cpu_count() * 2, 32) processing workers.
 
 # ASN.1 tags for SNMP parsing
 ASN1_SEQUENCE = 0x30

@@ -20,21 +20,19 @@ and JSON formats.
 
 As of v0.8.1, trap total counters (received, forwarded, blocked, redirected,
 dropped) are owned exclusively by `GranularStatsCollector`. This is the
-**single source of truth** for all trap counts. Counters increment directly
-on every trap with no buffering, ensuring values are always current at export
-time.
+source of trap totals. The exporter reads these counters during each export
+cycle.
 
 `ProcessingStats` retains responsibility for: sliding-window gauges (60s),
 fast/slow path hit counts, queue metrics, HA-blocked counts, and processing
 errors.
 
-### Persistent Unified Export Worker
+### Periodic Export Worker
 
-Both `.prom` files are written by one persistent background thread owned by
-`metrics/collector.py`. The worker reuses the same OS thread for every export
-cycle; `GranularStatsCollector` does not run its own exporter. Its `export_now()`
-method runs immediately after `export_metrics()`, keeping both files on the same
-point-in-time snapshot without creating a new thread per interval.
+The periodic worker in `metrics/collector.py` exports the main metrics and
+then calls `GranularStatsCollector.export_now()` in the same cycle. This
+reduces timer drift, but the files are written sequentially and are not an
+atomic, point-in-time snapshot.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -70,7 +68,8 @@ point-in-time snapshot without creating a new thread per interval.
        └─ 2. collector.export_now()  → trapninja_granular.prom + .json
              reads per-IP/OID/destination from GranularStatsCollector
 
-      Both files written in the same cycle — always consistent.
+      Both files are attempted in the same cycle; this is not a consistency
+      or atomicity guarantee.
 ```
 
 This architecture eliminates two classes of divergence that existed in earlier
@@ -84,19 +83,44 @@ versions:
 
 ### Relationship to Granular Statistics
 
-TrapNinja writes two `.prom` files. They are designed to complement each
-other without overlap:
+The daemon writes two `.prom` files. They are intended to complement each
+other, but currently have a metric-name collision:
 
 | File | Contents |
 |---|---|
 | `trapninja_metrics.prom` | Global trap totals, HA, cache, queue, performance, uptime |
 | `trapninja_granular.prom` | Per-IP, per-OID, per-destination, IP×OID combinations, unique source/OID gauges |
 
-The global trap totals (`trapninja_traps_received_total` etc.) appear **only**
-in `trapninja_metrics.prom`. They were removed from `trapninja_granular.prom`
-in v0.8.1 to prevent Prometheus from double-counting when node_exporter picks
-up both files. Both files read from the same `GranularStatsCollector` counters,
-so the values are always identical.
+The global trap totals (`trapninja_traps_received_total` etc.) appear only in
+`trapninja_metrics.prom`. However, `trapninja_uptime_seconds` is emitted in
+both files with incompatible types: counter in the main file and gauge in the
+granular file. Until this implementation collision is fixed, do not assume
+node_exporter can safely scrape both files from one textfile directory.
+
+### Independent Named Recording Metrics (0.11.0)
+
+The optional [capture controller](TRAP_CAPTURE.md#phase-1-implementation-0110)
+atomically publishes `trapninja_capture.prom` in its configured metrics directory.
+It does not use or change the daemon's counters or export timer. Updates occur
+about once per second while recording and after finalization. All series below
+are gauges for the latest session, without session/device labels:
+
+| Metric | Meaning |
+|---|---|
+| `trapninja_capture_controller_last_update_seconds` | Last publication, Unix seconds |
+| `trapninja_capture_active` | 1 during startup/recording/stopping/finalization, otherwise 0 |
+| `trapninja_capture_packets_recorded` | Complete captured frames stored |
+| `trapninja_capture_bytes_recorded` | Pcap bytes stored, including framing |
+| `trapninja_capture_failures` | Failures recorded in this session |
+| `trapninja_capture_backend_dropped` | Reported kernel drops; omitted when unknown |
+| `trapninja_capture_loss_detected` | 1 when data was discarded, truncated or reported dropped |
+| `trapninja_capture_loss_unknown` | 1 when loss status cannot be established |
+
+These are not cumulative forwarding statistics. Counts reset at the next
+session. Alert on stale last-update time while active: a killed controller
+cannot publish a final zero. An absent drop series is not zero loss; inspect
+capture status and quality even when finalization succeeded. No capture metrics
+are emitted until a session starts.
 
 ### Counter Reset Protection (`_created` timestamps)
 
@@ -144,18 +168,18 @@ configuration directory.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enabled` | boolean | `true` | Enable/disable metrics collection |
+| `enabled` | boolean | `true` | Parsed and retained in configuration; daemon startup still initializes metrics and this setting does not suppress export |
 | `directory` | string | `/var/log/trapninja/metrics` | Directory for metrics files |
 | `export_interval_seconds` | integer | `60` | How often to export metrics (seconds) |
-| `prometheus_file` | string | `trapninja_metrics.prom` | Prometheus metrics filename |
-| `json_file` | string | `trapninja_metrics.json` | JSON metrics filename |
-| `json_enabled` | boolean | `true` | Enable/disable JSON format output |
+| `prometheus_file` | string | `trapninja_metrics.prom` | Main Prometheus metrics filename |
+| `json_file` | string | `trapninja_metrics.json` | Main JSON metrics filename |
+| `json_enabled` | boolean | `true` | Gates the main JSON file only |
 | `global_labels` | object | `{}` | Labels applied to ALL metrics |
 
 ### Global Labels
 
-Global labels are applied to **every** Prometheus metric in
-`trapninja_metrics.prom`, making it easy to distinguish deployments,
+Global labels are applied to metrics in `trapninja_metrics.prom` and are
+passed to the granular collector, making it easy to distinguish deployments,
 environments, and datacenters:
 
 ```
@@ -163,9 +187,17 @@ trapninja_traps_received_total{environment="production",on_prem="1"} 12345
 trapninja_traps_received_total_created{environment="production",on_prem="1"} 1718042400.000
 ```
 
-Global labels configured here are independent of any global labels configured
-in `stats_config.json` (which apply to `trapninja_granular.prom`). Configure
-both consistently for a unified Prometheus label set.
+The daemon does not load `stats_config.json`. Granular metrics use the labels
+from `metrics_config.json`.
+
+The granular filenames (`trapninja_granular.prom` and
+`trapninja_granular.json`) are fixed and are written under the metrics
+directory; `prometheus_file` and `json_file` rename only the main files.
+`json_enabled: false` does not disable the granular JSON file.
+
+The main Prometheus exporter writes through a `.tmp` file and renames it
+atomically. The granular exporter writes directly to its final `.prom` path;
+node_exporter may read that file during a write.
 
 **Label name rules:** Must start with a letter or underscore; contain only
 alphanumeric characters and underscores. Invalid characters are automatically
@@ -191,7 +223,7 @@ converted to underscores.
 ```json
 {
   "enabled": true,
-  "directory": "/tmp/trapninja-metrics",
+  "directory": "/var/log/trapninja/metrics-debug",
   "export_interval_seconds": 10,
   "global_labels": {
     "debug": "1"
@@ -309,19 +341,17 @@ the first export cycle.
 | `trapninja_queue_wait_seconds_p95` | gauge | 95th-percentile queue wait time |
 | `trapninja_queue_wait_seconds_p99` | gauge | 99th-percentile queue wait time |
 | `trapninja_queue_wait_seconds_max` | gauge | Maximum queue wait time in the current ring buffer window |
-| `trapninja_queue_wait_seconds_samples` | gauge | Number of samples in the ring buffer used for queue wait computation |
 | `trapninja_processing_duration_seconds_p50` | gauge | Median time spent processing a single packet (dequeue → forward complete) |
 | `trapninja_processing_duration_seconds_p95` | gauge | 95th-percentile processing duration |
 | `trapninja_processing_duration_seconds_p99` | gauge | 99th-percentile processing duration |
 | `trapninja_processing_duration_seconds_max` | gauge | Maximum processing duration in the current ring buffer window |
-| `trapninja_processing_duration_seconds_samples` | gauge | Number of samples in the ring buffer used for processing duration computation |
+| `trapninja_pipeline_timing_samples` | gauge | Number of queue-wait samples in the current export window |
 
 **Notes:**
 - Queue wait is only recorded for live traps. Replay packets (injected via
   `--replay`) do not carry a `_capture_ts` and are excluded from queue wait
   calculations, though their processing duration is still recorded.
-- Both metrics aggregate across all worker threads; p99 reflects the
-  worst worker in that export cycle.
+- Both timing summaries aggregate samples across worker threads.
 - These are gauges (not histograms) because they are computed from a
   fixed-size rolling window, not a cumulative distribution.
 
@@ -418,9 +448,10 @@ would misrepresent when the accumulation started.
 node_exporter --collector.textfile.directory=/var/log/trapninja/metrics
 ```
 
-Node_exporter will pick up both `trapninja_metrics.prom` and
-`trapninja_granular.prom`. The files are designed to contain no overlapping
-metric names, so Prometheus will not double-count any values.
+Node_exporter picks up `.prom` files in this directory. The current main and
+granular files both contain `trapninja_uptime_seconds`, with different types.
+Avoid relying on scraping both files together until that implementation
+collision is resolved.
 
 ```yaml
 # prometheus.yml
@@ -441,16 +472,16 @@ scrape_configs:
 rate(trapninja_traps_received_total[2m])
 ```
 
-Use a `[2m]` range window rather than `[1m]` to ensure the calculation spans
-at least two scrape intervals, avoiding single-point artefacts.
+Choose a range window that spans at least two scrape intervals to reduce
+single-sample artefacts.
 
-**Current trap rate (traps/minute) — alternative using 60s gauge:**
+**Trap count in the last 60 seconds:**
 ```promql
 trapninja_traps_received_60s
 ```
 
-This gauge is updated directly on the hot path with no buffering, making it
-slightly more responsive than `rate()` for current-activity panels.
+This gauge reports the rolling 60-second count; it is not a rate-per-minute
+metric.
 
 **Forwarding efficiency:**
 ```promql
@@ -615,13 +646,9 @@ Prior to v0.8.1 this had two root causes, both now resolved:
    granular per-IP totals were sourced from an unbuffered direct counter.
    Fixed by making `GranularStatsCollector` the single counter source.
 
-2. **Timer-drift** — two independent 60-second export timers started at
-   different times and drifted apart, writing the two `.prom` files at
-   different moments from different snapshots. During periods of I/O or
-   CPU pressure one timer could lag significantly behind the other,
-   producing Grafana dips that did not reflect actual trap volume changes.
-  Fixed by the unified export cycle: both files are written in the
-  same worker cycle, always from a consistent snapshot.
+2. **Timer-drift** — two independent export timers could write the files at
+   different times. Exports now run in one cycle, but writes remain
+   sequential and are not an atomic, consistent snapshot.
 
 If you are still seeing this on v0.8.1+, confirm both fixes are deployed
 and that the running process has been restarted after deployment.
@@ -629,11 +656,11 @@ and that the running process has been restarted after deployment.
 ### Double-Counted Metrics in Prometheus
 
 If Prometheus shows values twice the expected amount, check that node_exporter
-is not scraping a directory containing both old and new `.prom` files with
+is not scraping a directory containing old and new `.prom` files with
 overlapping metric names. In v0.8.1 the global trap totals were removed from
-`trapninja_granular.prom` — if you have an older `trapninja_granular.prom`
-file on disk alongside a new `trapninja_metrics.prom`, delete the old granular
-file and restart TrapNinja to regenerate it cleanly.
+`trapninja_granular.prom`; remove stale pre-v0.8.1 granular files. Separately,
+current exports still contain the `trapninja_uptime_seconds` name collision
+described above, with incompatible metric types.
 
 ### Node Exporter Not Reading Metrics File
 

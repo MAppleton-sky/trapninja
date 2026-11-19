@@ -1,0 +1,10 @@
+{
+  "_comment": "Explicit foreground capture only; never enabled by daemon startup. Restrict interfaces for production.",
+  "storage_root": "/var/lib/trapninja/captures",
+  "metrics_directory": "/var/log/trapninja/metrics",
+  "max_duration_seconds": 14400,
+  "max_session_bytes": 1073741824,
+  "min_free_bytes": 2147483648,
+  "permitted_interfaces": [],
+  "retention_days": 0
+}

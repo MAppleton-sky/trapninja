@@ -51,7 +51,8 @@ These configurations define trap handling behavior and should be identical acros
 
 ### Local-Only Configurations (Node-Specific)
 
-These configurations are specific to each node and should NOT be synchronized:
+Only the six files above are accepted by the synchronization allowlist.
+All other files remain local, including:
 
 | File | Description |
 |------|-------------|
@@ -62,6 +63,10 @@ These configurations are specific to each node and should NOT be synchronized:
 | `shadow_config.json` | Shadow mode settings |
 | `stats_config.json` | Statistics settings |
 | `sync_config.json` | Config sync settings |
+| `trapninja.json` | Main capture/interface settings |
+| `metrics_config.json` | Node metrics output and labels |
+| `diagnostics_config.json` | Node pipeline diagnostics |
+| `snmpv3_credentials.json` | Node credentials |
 
 ## Quick Start
 
@@ -83,46 +88,43 @@ trapninja daemon restart
 trapninja sync status
 ```
 
-Expected output:
+Illustrative excerpt (values depend on the daemon):
 ```
 ======================================================================
 Config Sync Status
 ======================================================================
 
-Configuration:
-  Enabled: True
-  Sync on startup: True
-  Sync on promotion: True
-  Push on file change: True
-  Version check interval: 30s
-  Primary authority: True
-
 Runtime Status:
-  HA State: primary
-  Instance: 8f7e3a2b...
+  Is Primary: True
+  Config Dir: /etc/trapninja
+  Peer: 192.168.1.102:60006
+
+Checksums:
+  Local:  a3f82b1c...
+  Remote: a3f82b1c...
+  Status: In sync
 
 Statistics:
-  Pushes sent: 12
-  Pushes received: 0
-  Conflicts: 0
-  Errors: 0
+  Pulls completed: 0
+  Pushes completed: 12
+  Pull failures: 0
+  Push failures: 0
   Last sync: 5.2s ago
 
-Config Versions:
-  Config                         Local        Peer         Status
-  ------------------------------ ------------ ------------ ----------
-  destinations                   a3f82b1c     a3f82b1c     ✓ In sync
-  blocked_ips                    92e7d4f0     92e7d4f0     ✓ In sync
-  blocked_traps                  -            -            -
-  redirected_ips                 f1c83e9a     f1c83e9a     ✓ In sync
-  redirected_oids                8b2e4c7d     8b2e4c7d     ✓ In sync
-  redirected_destinations        c9f1a2b3     c9f1a2b3     ✓ In sync
+HA Status:
+  State: primary
+  Forwarding: True
+  Peer Connected: True
 ======================================================================
 ```
 
 ## Configuration
 
 ### sync_config.json
+
+**Legacy reference only:** the current `ConfigSyncManager` does not load this
+file. None of the following keys controls runtime synchronization, including
+`enabled`. They are shown only to identify legacy configurations:
 
 ```json
 {
@@ -136,7 +138,7 @@ Config Versions:
 }
 ```
 
-### Configuration Options
+### Legacy Options (Not Read)
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -155,27 +157,30 @@ Config Versions:
 1. **Startup Sync**: When service starts, SECONDARY requests configs from PRIMARY
 2. **File Monitoring**: PRIMARY monitors config files for changes
 3. **Auto Push**: When a synced config changes on PRIMARY, it's pushed to SECONDARY
-4. **Version Checking**: SECONDARY periodically checks version checksums with PRIMARY
-5. **Pull on Mismatch**: If versions differ, SECONDARY pulls updated configs
+4. **Checksum Checking**: Heartbeats carry a combined SHA-256 checksum
+5. **Pull on Mismatch**: After three checksum mismatches, SECONDARY schedules a pull
+
+The current monitor checks local shared files every 10 seconds. Config sync
+starts when the HA cluster is supplied a configuration directory. These timings
+are implementation defaults, not settings from `sync_config.json`.
 
 ### Failover Behavior
 
 When failover occurs:
 
-1. **New PRIMARY** (was SECONDARY): Pushes its configs to the peer
+1. **New PRIMARY** (was SECONDARY): Becomes authoritative; the monitor pushes subsequent detected changes
 2. **New SECONDARY** (was PRIMARY): Pulls configs from new PRIMARY
 
-This ensures the new PRIMARY's configuration becomes authoritative.
+There is no unconditional immediate push solely on promotion. Use
+`trapninja sync now` on PRIMARY to request a push explicitly.
 
 ### Version Tracking
 
-Each config file has version metadata:
-
-- **Checksum**: SHA-256 hash of config content (drift detection only, not authentication)
-- **Modification time**: File mtime
-- **Size**: File size in bytes
-
-Version mismatches trigger synchronization.
+The active manager hashes each shared file and combines those hashes for drift
+detection. Bundles contain configs, a checksum, timestamp and source instance.
+The versioned `ConfigEntry` helpers in `ha/sync/config_bundle.py` are separate
+from the manager's active `ConfigBundle`; do not assume per-file revision
+negotiation or rejection of older bundle timestamps.
 
 ## CLI Commands
 
@@ -195,7 +200,7 @@ trapninja sync help
 # Trigger sync now
 trapninja sync now
 
-# Force sync (ignore checksums)
+# Accepted compatibility option; current runtime follows the same role-based sync path
 trapninja sync now --force
 ```
 
@@ -224,37 +229,36 @@ authentication and replay checks. Both peers must be configured and upgraded tog
 
 | Message | Direction | Description |
 |---------|-----------|-------------|
-| `config_version_request` | SECONDARY → PRIMARY | Request version checksums |
-| `config_version_response` | PRIMARY → SECONDARY | Return version checksums |
 | `config_request` | SECONDARY → PRIMARY | Request full config data |
 | `config_response` | PRIMARY → SECONDARY | Return full config data |
 | `config_push` | PRIMARY → SECONDARY | Push updated config |
-| `config_ack` | SECONDARY → PRIMARY | Acknowledge config received |
+| acknowledgement object | SECONDARY → PRIMARY | Authenticated JSON object with `success` and `message` or `error` |
 
 ## Conflict Resolution
 
 ### Primary Authority Mode (Default)
 
-When `primary_authority: true`:
+Authority checks are enforced by node role, not the legacy `primary_authority` key:
 
 - Only PRIMARY can push configs
-- SECONDARY rejects push attempts with error
+- PRIMARY rejects incoming config pushes; SECONDARY accepts them from the authenticated peer
 - Ensures single source of truth
 
 ### Split-Brain Handling
 
 During split-brain:
 
-- Config sync is effectively paused
+- Nodes that remain PRIMARY reject incoming config pushes
 - Both nodes may have different configs
-- After resolution, winning PRIMARY pushes configs
+- After resolution, verify checksums and explicitly sync from the winning PRIMARY if needed
 
 ### Manual Override
 
-Use `--force` flag to bypass authority checks:
+`--force` is accepted by the CLI and passed to `HACluster.sync_config()`, but
+the current method does not use it to bypass role/authority checks:
 
 ```bash
-# Force sync from SECONDARY (emergency use)
+# SECONDARY pulls from PRIMARY; this cannot overwrite PRIMARY from SECONDARY
 trapninja sync now --force
 ```
 
@@ -281,7 +285,7 @@ trapninja sync now --force
 
 1. Check for local file permissions:
    ```bash
-   ls -la /opt/trapninja/config/
+   ls -la /etc/trapninja/
    ```
 
 2. Force a full sync:
@@ -301,7 +305,7 @@ If PRIMARY's push is rejected:
 
 2. Check for split-brain condition
 
-3. Verify `primary_authority` setting
+3. Check both nodes' live roles; the legacy `primary_authority` key is not read
 
 ## Best Practices
 
@@ -317,18 +321,13 @@ If PRIMARY's push is rejected:
    - Verify configs are in sync: `trapninja sync status`
    
 2. After failover:
-   - Check new PRIMARY's configs are pushed
+   - Request a push on the new PRIMARY if needed: `trapninja sync now`
    - Verify SECONDARY received updates
 
 ### Monitoring
 
-1. Monitor sync statistics via Prometheus metrics:
-   ```
-   trapninja_sync_pushes_total
-   trapninja_sync_pulls_total
-   trapninja_sync_conflicts_total
-   trapninja_sync_errors_total
-   ```
+1. Monitor live sync counters with `trapninja sync status`. The current
+   Prometheus exporter does not emit dedicated `trapninja_sync_*` metrics.
 
 2. Alert on:
    - Persistent version mismatches
@@ -341,10 +340,10 @@ If PRIMARY's push is rejected:
 
 ```bash
 # On PRIMARY - edit config
-vi /opt/trapninja/config/destinations.json
+vi /etc/trapninja/destinations.json
 # Add new destination
 
-# Config is auto-pushed to SECONDARY (if push_on_file_change=true)
+# PRIMARY's monitor detects changes (10-second implementation interval)
 # Or manually push:
 trapninja sync now
 
@@ -356,6 +355,8 @@ ssh secondary "trapninja sync status"
 
 ```bash
 # Configure HA on both nodes first
+# Provision the shared secret and TLS files in ha_config.json on both nodes;
+# ha configure sets role/peer settings but does not provision transport credentials.
 # On PRIMARY:
 trapninja ha configure --mode primary --peer 192.168.1.102 --priority 150
 
@@ -379,10 +380,10 @@ trapninja sync status
 # On PRIMARY:
 trapninja sync now
 
-# Or on SECONDARY if PRIMARY had wrong config:
-trapninja sync now --force
+# If PRIMARY has wrong config, restore the intended files on PRIMARY first,
+# then push again. --force cannot reverse the authority direction.
 ```
 
 ---
 
-**Last Updated**: 2025-01-09
+**Last Updated**: 2026-11-16

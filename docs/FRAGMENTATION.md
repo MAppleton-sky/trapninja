@@ -13,7 +13,8 @@ IP fragmentation happens when an SNMP trap exceeds the network MTU (typically 15
 - **UDP Header** = 8 bytes
 - **Max UDP Payload** = 1472 bytes without fragmentation
 
-If an SNMP trap's PDU exceeds ~1472 bytes, it will be fragmented into multiple IP packets.
+With a 1500-byte MTU and a minimum-size IPv4 header, an SNMP trap UDP payload
+above 1472 bytes may be fragmented into multiple IPv4 packets.
 
 ### Common Causes of Large Traps
 
@@ -46,11 +47,13 @@ Fragment 3: [IP Header (offset>0, MF=0)] [NO UDP HDR] [Data part 3]
 
 ### Fragment Reassembly Configuration
 
-Fragment reassembly is enabled by default. Operators should leave it enabled unless they have a specific reason to opt out:
+Fragment reassembly is enabled by default unless explicitly disabled in
+`/etc/trapninja/capture_config.json`. Capture initialization reads the
+`fragment_reassembly` object; other capture configuration fields shown here
+are not part of this setting.
 
 ```json
 {
-  "mode": "sniff",
   "fragment_reassembly": {
     "enabled": true,
     "timeout_seconds": 5.0,
@@ -66,10 +69,13 @@ Fragment reassembly is enabled by default. Operators should leave it enabled unl
 |--------|---------|-------------|
 | `enabled` | `true` | Reassemble fragmented traps in sniff/eBPF capture modes; set `false` only to opt out |
 | `timeout_seconds` | `5.0` | Time to wait for all fragments |
-| `max_buffer_mb` | `100.0` | Maximum memory for fragment buffer |
+| `max_buffer_mb` | `100.0` | Buffer-size threshold; one incoming fragment may take the buffer over this value before eviction runs |
 | `max_datagrams` | `10000` | Maximum concurrent incomplete datagrams |
 
 ### Recommended Settings by Environment
+
+The values below are tuning starting points, not validated performance
+guarantees. Adjust them using observed fragment arrival and resource usage.
 
 **Low-Latency LAN (< 10ms RTT)**
 ```json
@@ -83,7 +89,7 @@ Fragment reassembly is enabled by default. Operators should leave it enabled unl
 }
 ```
 
-**Standard Network (10-100ms RTT)**
+**Standard Network (10-100ms RTT; starting point, not a benchmark)**
 ```json
 {
   "fragment_reassembly": {
@@ -95,7 +101,7 @@ Fragment reassembly is enabled by default. Operators should leave it enabled unl
 }
 ```
 
-**High-Latency WAN (> 100ms RTT)**
+**High-Latency WAN (> 100ms RTT; starting point, not a benchmark)**
 ```json
 {
   "fragment_reassembly": {
@@ -133,10 +139,10 @@ This captures:
 
 ### Memory Management
 
-The reassembly buffer enforces limits to prevent resource exhaustion:
+The reassembly buffer applies limits to reduce resource use:
 
 - **Count limit**: Maximum concurrent incomplete datagrams
-- **Size limit**: Maximum total buffer memory
+- **Size threshold**: Eviction is triggered after the buffer exceeds the configured threshold; it is not a strict hard cap
 - **Timeout**: Automatic cleanup of stale fragments
 - **LRU eviction**: Oldest entries removed when limits exceeded
 
@@ -144,23 +150,8 @@ The reassembly buffer enforces limits to prevent resource exhaustion:
 
 ### Service Status
 
-Fragment statistics are included in service status:
-
-```bash
-trapninja --status
-```
-
-Output includes:
-```
-fragment_reassembly:
-  fragments_received: 1234
-  datagrams_completed: 456
-  datagrams_timeout: 12
-  datagrams_evicted: 0
-  bytes_reassembled: 789012
-  current_datagrams: 3
-  current_bytes: 4567
-```
+Fragment statistics are included in the service's internal status payload.
+They are not documented as output from a CLI command.
 
 ### Log Messages
 
@@ -186,8 +177,8 @@ Fragment stats: completed=456, timeout=12, evicted=0
 # Check for fragmented UDP packets
 tcpdump -i eth0 -nn 'ip[6:2] & 0x3fff != 0 and ip proto 17' -c 10
 
-# Count fragmented packets to port 162
-tcpdump -i eth0 -nn 'udp dst port 162' -v 2>&1 | grep -c 'frag'
+# Inspect fragmented UDP packets (the UDP port is unavailable in non-first fragments)
+tcpdump -i eth0 -nn 'ip[6:2] & 0x3fff != 0 and ip proto 17' -v 2>&1 | grep -c 'frag'
 
 # Watch for large UDP packets (potential fragmentation)
 tcpdump -i eth0 -nn 'udp dst port 162' -v | grep -E 'length [0-9]{4,}'
@@ -225,42 +216,6 @@ If traps arrive incomplete:
 2. Check BPF filter includes fragment capture
 3. Look for packet loss on the network path
 
-### Verification Script
-
-```bash
-#!/bin/bash
-# verify_fragments.sh - Verify fragment handling
-
-echo "=== TrapNinja Fragment Verification ==="
-
-# Check if fragment reassembly is configured
-CONFIG="/opt/trapninja/config/capture_config.json"
-if [ -f "$CONFIG" ]; then
-    if grep -q '"enabled": true' "$CONFIG" 2>/dev/null; then
-        echo "✓ Fragment reassembly enabled in config"
-    else
-      echo "✗ Fragment reassembly explicitly disabled"
-    fi
-else
-    echo "✗ No capture_config.json found"
-fi
-
-# Check running filter
-echo ""
-echo "Current BPF filter in use:"
-grep "BPF filter:" /var/log/trapninja/trapninja.log | tail -1
-
-# Check for recent fragment activity
-echo ""
-echo "Recent fragment statistics:"
-trapninja --status 2>/dev/null | grep -A10 "fragment_reassembly" || echo "No fragment stats available"
-
-# Check for fragmented packets on wire
-echo ""
-echo "Checking for fragmented UDP traffic (5 seconds)..."
-timeout 5 tcpdump -i eth0 -nn 'ip[6:2] & 0x3fff != 0 and ip proto 17' -c 5 2>/dev/null || echo "No fragments captured"
-```
-
 ## Best Practices
 
 ### Production Recommendations
@@ -289,8 +244,6 @@ When running in shadow or mirror mode alongside another trap receiver:
 
 ```json
 {
-  "mode": "sniff",
-  "allow_parallel": true,
   "fragment_reassembly": {
     "enabled": true,
     "timeout_seconds": 5.0
@@ -298,7 +251,8 @@ When running in shadow or mirror mode alongside another trap receiver:
 }
 ```
 
-This ensures fragmented traps are properly captured even when TrapNinja isn't the exclusive receiver.
+The capture configuration loader reads the `fragment_reassembly` settings.
+Parallel/shadow mode settings are configured separately.
 
 ## Technical Details
 

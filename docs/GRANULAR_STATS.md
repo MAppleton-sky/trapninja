@@ -68,8 +68,8 @@ Granular statistics are **automatically enabled** when TrapNinja starts (v0.7.0+
 # Overall statistics summary
 trapninja stats summary
 
-# JSON output
-trapninja stats summary --json --pretty
+# JSON output (global options precede the command category)
+trapninja --json stats summary
 ```
 
 Example output:
@@ -120,7 +120,7 @@ trapninja stats top-ips -n 20 -s rate
 trapninja stats top-ips -s blocked
 
 # JSON output
-trapninja stats top-ips --json
+trapninja --json stats top-ips
 ```
 
 **Sort Options (`-s, --sort`):**
@@ -165,7 +165,7 @@ trapninja stats ip 10.0.0.1
 trapninja stats ip 10.0.0.1 --oids 50
 
 # Export as JSON for further analysis
-trapninja stats ip 10.0.0.1 --oids 100 --json --pretty
+trapninja --json stats ip 10.0.0.1 --oids 100
 ```
 
 Shows comprehensive details:
@@ -187,7 +187,7 @@ trapninja stats oid 1.3.6.1.4.1.9.9.41.2.0.1
 trapninja stats oid 1.3.6.1.4.1.9.9.41.2.0.1 --sources 30
 
 # Export as JSON for further analysis
-trapninja stats oid 1.3.6.1.4.1.9.9.41.2.0.1 --sources 100 --json --pretty
+trapninja --json stats oid 1.3.6.1.4.1.9.9.41.2.0.1 --sources 100
 ```
 
 Shows comprehensive details:
@@ -213,35 +213,41 @@ Shows statistics for each forwarding destination:
 
 ```bash
 # Full dashboard data as JSON
-trapninja stats dashboard --pretty
+trapninja --json stats dashboard
 ```
 
 ### Export to File
 
 ```bash
 # Export as JSON
-trapninja stats export -f json -o /tmp/stats.json
+trapninja stats export -f json -o ./stats.json
 
 # Export as Prometheus format
-trapninja stats export -f prometheus -o /tmp/stats.prom
+trapninja stats export -f prometheus -o ./stats.prom
 ```
 
 ### Reset Statistics
 
 ```bash
-trapninja stats reset --yes
+trapninja --yes stats reset
 ```
 
 Resets all granular statistics. Requires `--yes` confirmation.
 
 ## Metrics Files
 
-Statistics are exported every 60 seconds as part of the **unified export
-timer** owned by `metrics/collector.py`. Both `trapninja_metrics.prom` and
-`trapninja_granular.prom` are written in the same timer callback, guaranteeing
-they always reflect a consistent point-in-time snapshot. `GranularStatsCollector`
-does not run its own export timer — its `export_now()` method is called by
-the unified timer.
+The metrics export worker calls `export_now()` on the granular collector in
+the same cycle that exports the main metrics file. This reduces timer drift,
+but the two files are written separately and are not an atomic, point-in-time
+snapshot.
+The default interval is 60 seconds and is controlled by
+`metrics_config.json`'s `export_interval_seconds`.
+
+The main metrics exporter writes its `.prom` file atomically; the granular
+collector writes `trapninja_granular.prom` directly to the final path. A
+node_exporter scrape can therefore observe a partial granular file during an
+export. The two files also both emit `trapninja_uptime_seconds` with different
+metric types; see [METRICS.md](METRICS.md).
 
 ### JSON Format
 **Location:** `/var/log/trapninja/metrics/trapninja_granular.json`
@@ -284,9 +290,11 @@ all reference the same process start timestamp. Only a restart or an explicit
 ### Example File Content
 
 ```prometheus
-# Global gauges (unique source/OID counts and uptime)
+# Global gauges (unique source/OID counts)
 trapninja_unique_sources 3456
 trapninja_unique_oids 892
+# Note: trapninja_uptime_seconds is also emitted by trapninja_metrics.prom,
+# with a different metric type. See METRICS.md.
 trapninja_uptime_seconds 86400
 
 # Per-IP counters (top 50 by volume, with _created timestamps)
@@ -330,26 +338,11 @@ trapninja_src_ip_oid_traps_total_created{ip="10.0.0.1",oid="1.3.6.1.4.1.9.9.41.2
 
 ## Configuration
 
-### stats_config.json
+### Effective Collector Limits
 
-```json
-{
-    "enabled": true,
-    "max_ips": 10000,
-    "max_oids": 5000,
-    "max_destinations": 100,
-    "cleanup_interval": 300,
-    "stale_threshold": 3600,
-    "rate_window": 60,
-    "export_interval": 60,
-    "persistence": {
-        "enabled": false,
-        "redis_key_prefix": "trapninja:stats:"
-    }
-}
-```
-
-### Configuration Options
+The daemon does not load `stats_config.json`. At startup it constructs the
+collector with fixed defaults; operators cannot change these values through
+that file:
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -359,7 +352,7 @@ trapninja_src_ip_oid_traps_total_created{ip="10.0.0.1",oid="1.3.6.1.4.1.9.9.41.2
 | `cleanup_interval` | 300 | Seconds between cleanup runs |
 | `stale_threshold` | 3600 | Seconds of inactivity before entry is stale |
 | `rate_window` | 60 | Seconds for rate calculation window |
-| `export_interval` | 60 | Seconds between file exports |
+| `export_interval` | 60 | Retained by the collector config type; the metrics export worker controls export timing |
 
 ## Memory Usage
 
@@ -371,17 +364,19 @@ Approximate memory usage per tracked entity:
 | Per OID | ~1.5KB | 7.5MB (5,000 OIDs) |
 | Per Destination | ~1KB | 100KB (100 destinations) |
 
-**Total estimated maximum: ~30MB**
-
-The LRU eviction ensures memory stays bounded even under heavy traffic.
+These are rough per-entity estimates, not a measured total-memory bound.
+IP/OID/destination maps have entry limits and LRU eviction; related detail
+structures and runtime overhead mean total process memory is not guaranteed
+to stay below the sum shown.
 
 ## Grafana Integration
 
 **Prometheus scrape config (via node_exporter textfile collector):**
 
-Point node_exporter at the metrics directory — it will pick up both
-`trapninja_metrics.prom` and `trapninja_granular.prom` automatically. See
-`METRICS.md` for the node_exporter configuration.
+Node_exporter will pick up `.prom` files in the metrics directory. The current
+main and granular files both contain `trapninja_uptime_seconds` with different
+types, and the granular file is not written atomically. See `METRICS.md`
+before scraping both together.
 
 **Sample Grafana queries:**
 
@@ -423,11 +418,11 @@ zero-value artefacts when a scrape is missed.
 
 ## Performance Impact
 
-- **Non-blocking** - Stats recording never blocks packet processing
-- **Fire-and-forget** - Failures don't affect forwarding
-- **Efficient counters** - Uses Python's GIL for atomic operations
-- **Background cleanup** - Stale entries removed asynchronously
-- **Measured overhead: <1% CPU increase at 10,000 traps/second**
+- Statistics recording and per-entity updates happen in packet processing;
+  they are not a separate fire-and-forget operation.
+- Export and stale-entry cleanup run outside the trap-processing call.
+- No benchmark result is documented here; measure overhead under the
+  deployment workload.
 
 ## Troubleshooting
 
@@ -440,12 +435,14 @@ zero-value artefacts when a scrape is missed.
 ### High Memory Usage
 
 1. Check limits: `trapninja stats summary`
-2. Reduce max_ips/max_oids in stats_config.json
-3. Decrease stale_threshold for faster cleanup
+2. The daemon currently uses fixed collector limits; `stats_config.json` is
+   not loaded at startup.
+3. Stale-entry cleanup uses the built-in 3600-second threshold.
 
 ### Missing IPs/OIDs
 
-Entries are removed after `stale_threshold` seconds of inactivity. Increase this value for longer retention.
+Entries are removed after the built-in 3600-second inactivity threshold. This
+value is not configurable through `stats_config.json`.
 
 ### SNMPv3 OIDs Not Appearing
 
@@ -456,10 +453,8 @@ If decrypted SNMPv3 traps aren't showing in OID statistics:
    journalctl -u trapninja | grep "SNMPv3 decrypted"
    ```
 
-2. **Verify varbind extraction:** Enable debug logging to see OID extraction:
-   ```bash
-   journalctl -u trapninja | grep "Extracted trap OID"
-   ```
+2. **Verify statistics:** Query `trapninja --json stats top-oids` and confirm
+   the OID is tracked. There is no dedicated “Extracted trap OID” log message.
 
 3. **Restart after upgrade:** If you upgraded TrapNinja, restart to load new worker code:
    ```bash

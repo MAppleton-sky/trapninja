@@ -1,20 +1,26 @@
 # Cache Module — Scoped Rules
 
-> Read `../../CLAUDE.md` for project-wide rules. This file adds **cache-specific constraints**.
+> Read [CLAUDE.md](../../../CLAUDE.md) for project-wide rules. This file adds **cache-specific constraints**.
 
 ## Cache Design Requirements
 
 The `cache/` package provides Redis-backed trap buffering for replay during failover.
 It is **optional but critical** for zero-trap-loss HA operations.
 
+The invariants below are reliability requirements, not delivery guarantees.
+Current replay uses retained time windows and forwarding timestamps; it does
+not provide exactly-once delivery or a durable per-entry acknowledged cursor.
+See [CACHE.md](../../../docs/CACHE.md) for implemented behavior.
+
 ### Core Invariants
-- Redis unavailability must **never** stop trap forwarding — degrade to local state silently
-  after logging a single warning (not one per trap).
+- Redis unavailability must **never** stop trap forwarding — continue without
+  Redis after logging a warning (not one per trap), and expose cache failures
+  through statistics/metrics. Do not imply unavailable Redis data is retained locally.
 - The replay mechanism must be **idempotent** — replaying the same trap twice must not
   cause duplicate forwarding to destinations.
 - Cache TTL is **2 hours** — traps older than this are considered expired and should not
   be replayed.
-- Trap storage uses Redis Streams (`XADD`/`XREAD`) for ordered, replayable access.
+- Trap storage uses Redis Streams (`XADD`/`XRANGE`) for ordered, replayable access.
 
 ### Failover Detector (`failover/detector.py`)
 - Must detect Primary failure within the sub-3-second target window.
@@ -44,4 +50,4 @@ It is **optional but critical** for zero-trap-loss HA operations.
 | `replay.py` | Trap replay from cache to destinations on failover |
 | `failover/detector.py` | Primary failure detection via heartbeat |
 | `failover/manager.py` | Failover sequence orchestration |
-| `failover/tracker.py` | Replay position tracking in Redis |
+| `failover/tracker.py` | Per-destination last-forwarded timestamps and node heartbeats in Redis |

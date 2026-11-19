@@ -1,5 +1,8 @@
 # TrapNinja Refactoring Status
 
+> **Historical snapshot:** status below applies to v0.8.0, not the current
+> release. See [ARCHITECTURE.md](../ARCHITECTURE.md) and [CLI_MODULE.md](../CLI_MODULE.md).
+
 **Version:** 0.8.0  
 **Last Updated:** 2026-02-12  
 **Source:** CODE-REVIEW-REFACTORING-ANALYSIS.md

@@ -15,6 +15,11 @@ Do not change HA state transitions without proposing the change in writing and r
 
 ## State Machine Rules
 
+The diagram below expresses the safety requirement, not Python enum names.
+Current `HAState` values are INITIALIZING, PRIMARY, SECONDARY, STANDALONE,
+FAILOVER, SPLIT_BRAIN and ERROR. There is no STOPPING enum; any design change
+to enforce additional transition states requires explicit approval.
+
 ```
 STANDBY → (heartbeat lost) → PROMOTING → ACTIVE
 ACTIVE  → (heartbeat restored / manual demotion) → STANDBY
@@ -33,6 +38,12 @@ At all times, **exactly one node** is in ACTIVE state and forwarding. Enforce th
 
 ## Redis Cache as HA Handoff
 
+The rules below are reliability requirements. The current native HA peer
+protocol uses TCP heartbeats rather than Redis arbitration. Replay uses the
+promoted node's local cached receive window, not per-entry forwarding
+acknowledgements or a shared exactly-once handoff. Verify deployment behavior
+against [HA.md](../../docs/HA.md) before relying on recovery guarantees.
+
 - Traps are written to the Redis cache **before** forwarding confirmation.
 - On failover, Secondary reads unforwarded entries from the cache and replays them.
 - The cache write uses Redis Streams. **Never use `XTRIM MINID`** — production Redis is 5.0.3. Use `XRANGE` + `XDEL`.
@@ -46,4 +57,9 @@ Baseline files are stored at `/etc/trapninja/baselines/` on each node independen
 
 ## Peer Socket Security
 
-The HA peer socket is currently plain TCP, mitigated by network isolation (management VLAN). Architecture for TLS 1.3 + HMAC-SHA256 with sequence numbers is designed but not yet implemented. Do not implement partial hardening — implement the full sequence or leave as-is.
+The HA peer socket now uses TLS 1.3 mutual authentication by default, mandatory
+HMAC-SHA-256, sequence replay protection and bounded framing. The approved
+`tls_enabled: false` option disables encryption only: the shared secret and
+authentication/replay checks remain required. Do not remove individual
+protections or add automatic downgrade. Plaintext opt-out requires an explicit
+deployment risk decision and matching settings on both peers.

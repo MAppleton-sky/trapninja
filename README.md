@@ -6,8 +6,8 @@ TrapNinja is an enterprise-grade SNMP trap forwarding system designed for teleco
 
 ## Features
 
-- **High-Performance Processing**: 10,000+ traps/second sustained throughput
-- **High Availability**: Primary/Secondary deployment with sub-3-second failover
+- **High-Performance Processing**: Designed for high-volume trap feeds; validate throughput on target hardware
+- **High Availability**: Primary/Secondary deployment with configurable heartbeat and failover timing
 - **Service-Based Routing**: Route traps to specialized NOCs by IP or OID
 - **IP/OID Filtering**: Block unwanted traps at the forwarder level
 - **Trap Caching**: Redis-based 2-hour retention for replay during outages
@@ -151,7 +151,13 @@ Configuration files are stored in `/etc/trapninja/` (production) or `./config/` 
 | `blocked_traps.json` | Blocked OIDs |
 | `ha_config.json` | High Availability settings |
 | `cache_config.json` | Redis cache settings |
-| `stats_config.json` | Statistics configuration |
+| `metrics_config.json` | Active metrics export interval, directory and labels |
+| `diagnostics_config.json` | Pipeline timing diagnostics (restart required) |
+| `stats_config.json` | Legacy reference; not read by daemon startup |
+
+Review [docs/CONFIG.md](docs/CONFIG.md) for all shipped defaults, examples and
+legacy settings. HA uses TLS by default and always requires a shared secret
+when enabled; see [docs/HA.md](docs/HA.md#authenticated-ha-channel).
 
 ## Documentation
 
@@ -160,14 +166,19 @@ Configuration files are stored in `/etc/trapninja/` (production) or `./config/` 
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | Operations guide with examples |
 | [docs/INSTALL.md](docs/INSTALL.md) | Detailed installation instructions |
 | [docs/CLI.md](docs/CLI.md) | Complete CLI reference |
+| [docs/CONFIG.md](docs/CONFIG.md) | Active configuration and legacy-file limitations |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, directory structure, and deployment |
 | [docs/HA.md](docs/HA.md) | High Availability configuration |
+| [docs/CONFIG_SYNC.md](docs/CONFIG_SYNC.md) | HA shared-file synchronization and authority |
+| [docs/REPLAY.md](docs/REPLAY.md) | Capture-file replay and safety controls |
+| [docs/TRAP_CAPTURE.md](docs/TRAP_CAPTURE.md) | Named recordings, inspection, archives and retention; later replay design |
 | [docs/CACHE.md](docs/CACHE.md) | Trap caching and replay |
 | [docs/METRICS.md](docs/METRICS.md) | Prometheus metrics reference |
 | [docs/GRANULAR_STATS.md](docs/GRANULAR_STATS.md) | Per-IP/OID statistics |
 | [docs/SNMPV3_CREDENTIALS.md](docs/SNMPV3_CREDENTIALS.md) | SNMPv3 decryption setup |
 | [docs/SECURITY.md](docs/SECURITY.md) | Security measures and CWE remediation |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common issues and solutions |
+| [docs/DOCUMENTATION_INDEX.md](docs/DOCUMENTATION_INDEX.md) | All current references and historical/design records |
 
 ## Architecture
 
@@ -202,17 +213,21 @@ Configuration files are stored in `/etc/trapninja/` (production) or `./config/` 
 
 ## Performance
 
+These are sizing/design targets, not verified guarantees for every deployment.
+Measure throughput, memory use and failover timing on the target environment.
+Default HA timeout plus failover delay is about 5 seconds, not sub-3 seconds.
+
 | Metric | Value |
 |--------|-------|
 | Sustained throughput | 10,000+ traps/second |
 | Burst handling | 100,000 traps |
 | Queue capacity | 200,000 packets |
-| HA failover time | < 3 seconds |
+| HA failover time | Sub-3-second target; depends on configured timeout, delay and scheduling |
 | Memory footprint | ~100-500 MB |
 
 ## Version
 
-Current version is read from `src/VERSION` (currently 0.10.0 Beta).
+Current version is read from `src/VERSION` (currently 0.12.0 Beta).
 
 See [dev/CHANGELOG.md](dev/CHANGELOG.md) for version history.
 

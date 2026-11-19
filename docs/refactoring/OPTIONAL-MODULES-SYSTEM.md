@@ -1,5 +1,9 @@
 # Optional Modules System - Implementation
 
+> **Historical implementation note:** examples and migration counts below
+> describe the original refactor. Use [ARCHITECTURE.md](../ARCHITECTURE.md) for
+> current structure and verify APIs against `core/optional_modules.py`.
+
 ## Overview
 
 The optional modules system (`core/optional_modules.py`) eliminates boilerplate try/except import blocks throughout the TrapNinja codebase. It provides lazy loading with automatic fallbacks for optional modules.

@@ -4,16 +4,18 @@ The TrapNinja cache system provides Redis-based trap buffering with rolling rete
 
 ## Overview
 
-The cache system acts as a rolling buffer that **automatically captures all forwarded SNMP traps** in Redis Streams. When a monitoring system outage occurs, operators can replay the cached traps for a specific time window to backfill any data loss.
+When enabled and Redis is available, the cache stores processed traps in Redis
+Streams for a rolling retention window. Operators can request replay for a
+time range, but caching and replay do not guarantee recovery of every trap.
 
 ### Automatic Caching
 
-Traps are automatically cached during normal packet processing:
+Traps are cached during packet processing when caching is enabled:
 
-- **All forwarded traps** are cached (default destinations and redirected)
+- Traps routed to default and redirected destinations can be cached
 - **All SNMP versions** are supported (v1, v2c, v3)
-- **HA secondary nodes** cache traps even when not forwarding (for gap-fill)
-- **Caching is non-blocking** - cache failures don't affect forwarding
+- Cache writes are synchronous in the packet-processing worker; failures do
+  not undo a completed forward
 - **Destination-based streams** - traps are stored by destination for targeted replay
 
 ```
@@ -26,7 +28,7 @@ Normal Operation:
                             ▼
                     ┌───────────────┐
                     │  Redis Cache  │
-                    │ (2hr rolling) │
+                    │ (configured retention) │
                     └───────────────┘
 
 Replay Operation:
@@ -81,13 +83,15 @@ redis-cli ping  # Should return PONG
 
 ### Python Redis Package
 
-```bash
-pip install redis --break-system-packages
-```
+The Redis client dependency is installed through the deployment package set;
+production hosts are air-gapped and should not install packages at runtime.
+
+TrapNinja targets Redis 5.0.3 semantics. Do not use Redis 6.2+ commands such as
+`XTRIM MINID` in operational procedures.
 
 ## Configuration
 
-Create `/opt/trapninja/config/cache_config.json`:
+Create `/etc/trapninja/cache_config.json`:
 
 ```json
 {
@@ -97,7 +101,9 @@ Create `/opt/trapninja/config/cache_config.json`:
   "password": null,
   "db": 0,
   "retention_hours": 2.0,
-  "trim_interval_seconds": 60
+  "trim_interval_seconds": 60,
+  "key_prefix": "trapninja:buffer",
+  "max_entries_per_stream": 1000000
 }
 ```
 
@@ -130,12 +136,6 @@ Cache Status
 Redis: localhost:6379
 Retention: 2.0 hours
 Status: Connected
-
-Operations:
-  Entries stored: 45,230
-  Entries trimmed: 12,500
-  Store failures: 0
-  Connection failures: 0
 
 Destination          Entries       Oldest       Newest         Size
 ----------------------------------------------------------------------
@@ -199,9 +199,9 @@ trapninja cache replay --destination voice_noc \
 trapninja cache replay --destination default \
     --from "-1h" --to now --replay-to 10.1.1.100:162
 
-# Skip confirmation prompt
-trapninja cache replay --destination voice_noc \
-    --from "14:30" --to "15:45" -y
+# Skip confirmation prompt (global option precedes the command category) (global option precedes the command category)
+trapninja --yes cache replay --destination voice_noc \
+    --from "14:30" --to "15:45"
 ```
 
 ### Clear Cache
@@ -214,7 +214,7 @@ trapninja cache clear --destination voice_noc
 trapninja cache clear
 
 # Skip confirmation
-trapninja cache clear -y
+trapninja --yes cache clear
 ```
 
 ### Cache Help
@@ -247,7 +247,7 @@ Estimate Redis memory requirements based on your trap volume:
 | 100/sec | 2 hours | 1.5 - 2.5 GB |
 | 100/sec | 4 hours | 3 - 5 GB |
 
-Formula:
+Approximate sizing formula (actual Redis overhead varies by workload):
 ```
 Memory_MB = (traps_per_second × retention_seconds × avg_trap_bytes × 1.7) / 1,048,576
 ```
@@ -270,7 +270,7 @@ trapninja:buffer:broadband_noc  # Broadband NOC redirected traps
 
 This enables:
 - Isolated replay per destination
-- Independent retention if needed
+- Separate per-destination queries under the common retention policy
 - Targeted queries
 
 ### Entry Structure
@@ -288,30 +288,34 @@ Each cached trap contains:
 
 ### Retention Management
 
-A background thread runs every `trim_interval_seconds` to remove entries older than `retention_hours`. This ensures the cache doesn't grow unbounded.
+A background thread runs every `trim_interval_seconds` to remove entries older
+than `retention_hours`; per-stream entry caps also apply. This is not a
+guarantee of a fixed total Redis-memory ceiling. Redis 5-compatible trimming
+uses `XRANGE` + `XDEL`; the current backend also attempts `XTRIM MINID` and
+falls back when that command is unsupported. That attempt conflicts with the
+project's no-`XTRIM MINID` compatibility rule and remains an implementation
+discrepancy outside this documentation-only change.
 
 ## Integration with HA
 
-The cache system works seamlessly with TrapNinja's HA configuration:
+The cache does not replicate data between independent Redis instances:
 
-- **Both nodes cache**: Primary and secondary both cache traps they process
-- **Replay from either**: Replay can be triggered from either node
-- **Shared Redis**: Both nodes can share a single Redis instance
-- **Independent Redis**: Each node can have its own Redis (no cross-node replay)
-- **Automatic Failover Replay**: Gaps during failover are automatically detected and replayed
+- Each node can use its configured cache; independent Redis instances do not
+  provide cross-node replay data.
+- HA promotion may trigger a best-effort replay from the promoted node's
+  configured cache. The result depends on what that cache contains.
 
 ### Automatic Failover Replay
 
-With shared Redis, TrapNinja can automatically detect and replay traps that may have been missed during failover:
+Automatic HA replay is best-effort and does not guarantee zero loss:
 
 ```
 Failover Timeline (with automatic replay):
-  T=0:00:00  Primary forwarding, updating last_forwarded timestamp
-  T=0:00:05  Primary fails (last trap forwarded at T=0:00:05)
+  T=0:00:00  Primary forwarding
+  T=0:00:05  Primary fails
   T=0:00:08  Secondary becomes PRIMARY
-  T=0:00:08  Gap detected: 3 seconds
-  T=0:00:09  Auto-replay starts from cache
-  T=0:00:10  All missed traps replayed - zero loss!
+  T=0:00:08  Promoted node may query its configured cache for a gap window
+  T=0:00:09  Replay outcome depends on cache contents and destination availability
 ```
 
 See [FAILOVER_REPLAY.md](FAILOVER_REPLAY.md) for detailed configuration.
@@ -345,7 +349,7 @@ redis-cli ping
 tail -f /var/log/trapninja/trapninja.log | grep -i cache
 
 # Verify configuration
-cat /opt/trapninja/config/cache_config.json
+cat /etc/trapninja/cache_config.json
 ```
 
 ### High Memory Usage
@@ -359,8 +363,8 @@ redis-cli --scan --pattern 'trapninja:buffer:*' | while read key; do
   echo "$key: $(redis-cli MEMORY USAGE $key) bytes"
 done
 
-# Manual trim if needed
-redis-cli XTRIM trapninja:buffer:default MINID $(date -d '2 hours ago' +%s)000
+# Trigger the application's retention trim
+trapninja cache trim
 ```
 
 ### Slow Replay Performance

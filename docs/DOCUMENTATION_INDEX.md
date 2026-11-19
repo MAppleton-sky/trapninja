@@ -1,9 +1,15 @@
 # TrapNinja Documentation Index
 
-**Last Updated**: 2026-11-13
-**TrapNinja Version**: 0.10.0 (Beta)
+**Last Updated**: 2026-11-16
+**TrapNinja Version**: 0.12.0 (Beta)
 
-All project documentation lives in this `docs/` directory. The `documentation/` directory has been consolidated here.
+Current application references live here. Root README/contributor guidance,
+the historical development changelog, and the separate TrapDojo design documents
+are maintained alongside them. The old `documentation/` directory was consolidated here.
+
+Current-reference entries below were checked against 0.10.0 source and the
+registered CLI. Deployment-specific Ansible details still require verification
+in the separate automation repository; design targets are not runtime guarantees.
 
 ---
 
@@ -15,7 +21,7 @@ All project documentation lives in this `docs/` directory. The `documentation/` 
 |----------|---------|--------|
 | [USER_GUIDE.md](USER_GUIDE.md) | Primary user guide with modern CLI syntax | ✅ Current |
 | [CLI.md](CLI.md) | Complete CLI reference for all commands | ✅ Current |
-| [INSTALL.md](INSTALL.md) | Installation and deployment guide | 📝 Needs Review |
+| [INSTALL.md](INSTALL.md) | Installation and deployment guide | ✅ Current |
 | [CONFIG.md](CONFIG.md) | Configuration file reference | ✅ Current |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Problem diagnosis guide | ✅ Current |
 
@@ -26,17 +32,24 @@ All project documentation lives in this `docs/` directory. The `documentation/` 
 | [HA.md](HA.md) | High Availability configuration | ✅ Current |
 | [CACHE.md](CACHE.md) | Redis caching and replay | ✅ Current |
 | [FAILOVER_REPLAY.md](FAILOVER_REPLAY.md) | Automatic gap replay | ✅ Current |
+| [REPLAY.md](REPLAY.md) | Capture-file replay and production safety gate | ✅ Current |
 | [CONFIG_SYNC.md](CONFIG_SYNC.md) | HA configuration synchronisation | ✅ Current |
 | [GRANULAR_STATS.md](GRANULAR_STATS.md) | Statistics system details | ✅ Current |
 | [METRICS.md](METRICS.md) | Prometheus metrics reference | ✅ Current |
 | [SNMPV3_CREDENTIALS.md](SNMPV3_CREDENTIALS.md) | SNMPv3 user management | ✅ Current |
 | [SHADOW_MODE.md](SHADOW_MODE.md) | Testing and observation modes | ✅ Current |
-| [FRAGMENTATION.md](FRAGMENTATION.md) | Packet fragmentation handling | 📝 Needs Review |
+| [FRAGMENTATION.md](FRAGMENTATION.md) | Packet fragmentation handling | ✅ Current |
 | [SECURITY.md](SECURITY.md) | Security measures and CWE remediation | ✅ Current |
 
 ---
 
 ## Developer Documentation
+
+### Proposed Features
+
+| Document | Purpose | Status |
+|----------|---------|--------|
+| [TRAP_CAPTURE.md](TRAP_CAPTURE.md) | Named device-test recordings and safe lab replay | Phases 1/2 implemented; managed replay proposed |
 
 ### Architecture
 
@@ -49,21 +62,29 @@ All project documentation lives in this `docs/` directory. The `documentation/` 
 
 ### Code Quality & Refactoring
 
+These are dated records or proposals, not current operational instructions.
+Their original commands, symbols and completion claims are preserved as
+historical context. Use the current references above for supported interfaces.
+
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [CODE_REVIEW.md](CODE_REVIEW.md) | Security code review (Dec 2024) | ✅ Complete |
-| [refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md](refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md) | Duplication/bloat analysis & refactoring plan (Feb 2026) | 🔄 In Progress |
+| [CODE_REVIEW.md](CODE_REVIEW.md) | Security code review (Dec 2024, updated Feb 2026) | Historical |
+| [refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md](refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md) | Duplication/bloat analysis & refactoring plan (Feb 2026) | Historical plan |
 | [refactoring/OPTIONAL-MODULES-SYSTEM.md](refactoring/OPTIONAL-MODULES-SYSTEM.md) | Optional modules registry design | ✅ Implemented |
 | [refactoring/LEGACY_CODE_REVIEW.md](refactoring/LEGACY_CODE_REVIEW.md) | Legacy code identification (Phase 1) | ✅ Complete |
 | [refactoring/PHASE2_LEGACY_CODE_REVIEW.md](refactoring/PHASE2_LEGACY_CODE_REVIEW.md) | Legacy code identification (Phase 2) | ✅ Complete |
-| [refactoring/REFACTORING-STATUS.md](refactoring/REFACTORING-STATUS.md) | Current refactoring status and verification | ✅ Current |
+| [refactoring/REFACTORING-STATUS.md](refactoring/REFACTORING-STATUS.md) | Refactoring status at v0.8.0 | Historical snapshot |
 | [refactoring/REFACTORING_PLAN.md](refactoring/REFACTORING_PLAN.md) | Original refactoring roadmap (v0.7.13) | Superseded |
 | [refactoring/CLEANUP_SUMMARY.md](refactoring/CLEANUP_SUMMARY.md) | Cleanup tasks summary (v0.7.13) | ✅ Complete |
 | [fixes/CACHE_INTEGRATION_FIX.md](fixes/CACHE_INTEGRATION_FIX.md) | Cache integration bug fix | ✅ Complete |
+| [fixes/STATS_DUPLICATE_COUNT_FIX.md](fixes/STATS_DUPLICATE_COUNT_FIX.md) | Duplicate-count investigation and proposal | Historical proposal; not a current fix claim |
 
 ---
 
 ## Refactoring Status (Feb 2026)
+
+Historical snapshot only; these statuses have not been re-certified as the
+current backlog.
 
 See [refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md](refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md) for full details.
 
@@ -94,8 +115,8 @@ See [refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md](refactoring/CODE-REVIEW-RE
 ### For Developers
 
 1. [ARCHITECTURE.md](ARCHITECTURE.md) → System design, directory structure, deployment
-2. [refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md](refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md) → Active refactoring plan
-3. [refactoring/REFACTORING-STATUS.md](refactoring/REFACTORING-STATUS.md) → Verification and current status
+2. [CLI_MODULE.md](CLI_MODULE.md) → Parser, registry and handler interfaces
+3. [SECURITY.md](SECURITY.md) → Current security behavior and exceptions
 
 ---
 
@@ -114,6 +135,7 @@ docs/
 ├── HA.md                           # High Availability
 ├── CACHE.md                        # Trap caching
 ├── FAILOVER_REPLAY.md              # Automatic replay
+├── REPLAY.md                       # Capture-file replay
 ├── CONFIG_SYNC.md                  # HA config sync
 ├── GRANULAR_STATS.md               # Statistics system
 ├── METRICS.md                      # Prometheus metrics
@@ -122,17 +144,17 @@ docs/
 ├── FRAGMENTATION.md                # Packet fragmentation
 ├── SECURITY.md                     # Security measures
 ├── CODE_REVIEW.md                  # Security code review
-├── DIRECTORY_STRUCTURE.md          # Historical (superseded by ARCHITECTURE.md)
 ├── refactoring/                    # Refactoring documentation
-│   ├── CODE-REVIEW-REFACTORING-ANALYSIS.md  # Active refactoring plan
-│   ├── REFACTORING-STATUS.md                # Current status & verification
+│   ├── CODE-REVIEW-REFACTORING-ANALYSIS.md  # Historical refactoring plan
+│   ├── REFACTORING-STATUS.md                # Historical status snapshot
 │   ├── OPTIONAL-MODULES-SYSTEM.md           # Optional modules design
 │   ├── LEGACY_CODE_REVIEW.md                # Legacy code Phase 1
 │   ├── PHASE2_LEGACY_CODE_REVIEW.md         # Legacy code Phase 2
 │   ├── REFACTORING_PLAN.md                  # Original roadmap (superseded)
 │   └── CLEANUP_SUMMARY.md                   # Cleanup tasks (v0.7.13)
 └── fixes/
-    └── CACHE_INTEGRATION_FIX.md             # Cache fix details
+    ├── CACHE_INTEGRATION_FIX.md             # Historical cache fix details
+    └── STATS_DUPLICATE_COUNT_FIX.md          # Historical investigation/proposal
 ```
 
 ---

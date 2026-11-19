@@ -52,6 +52,32 @@ For an upgrade or rollback, rerun the same playbook and select the desired
 branch/tag at its prompt. The wheelhouse and application source are taken from
 that same branch/tag.
 
+### Optional Named Capture Sessions (0.12.0)
+
+[Named capture sessions](TRAP_CAPTURE.md#phase-1-implementation-0110) run in a
+separate foreground controller; they are not started by the forwarding daemon.
+Before enabling this feature, update the separate deployment repository to:
+
+- Provision the native `tcpdump` package offline, with ingress-only `-Q in`
+  support, and grant only the capture privileges required by the site.
+- Deploy `capture_sessions.json` with approved interfaces, disk limits and
+  paths; provision capture storage as 0700 owned by the controller identity.
+- Provision a metrics directory owned by that identity and not group/world
+  writable, readable by the node_exporter textfile collector.
+- For unattended recording, provide a separate foreground systemd unit with
+  `KillMode=control-group` and a stop timeout of at least 15 seconds plus
+  checksum/finalization time. Stop the old unit before restarting an interrupted
+  recording; automatic restart must not silently create a replacement scenario.
+
+Qualify privileges, VLAN/fragment capture and impact on live forwarding under
+representative load on RHEL before production use. No new Python dependency or
+BCC binding is required for recording. Phase 2 inspection/archives/retention
+also require no new Python dependency. Deploy `retention_days: 0` unless an
+age-based policy is approved, provision private archive/staging capacity and
+approved SFTP/SCP transfer, and run pruning only through explicitly approved
+operator automation. There is no automatic deletion worker. Managed lab-session
+replay remains outside Phases 1/2.
+
 ## Development or Manual Recovery Installation
 
 The remaining manual installation instructions are for development, diagnosis,
@@ -296,7 +322,7 @@ EOF
 
 # Verify configuration (run from src directory)
 cd src
-python3.12 -O trapninja.py --check-config
+python3.12 -O trapninja.py config validate
 ```
 
 ## Package Dependencies Summary
@@ -327,9 +353,9 @@ python3.12 -O trapninja.py --check-config
 | Basic trap forwarding | scapy, libpcap | Core functionality |
 | IP/OID filtering | scapy | Included in core |
 | Service-based routing | scapy | Included in core |
-| High Availability | scapy | Uses TCP sockets |
+| High Availability | scapy, Python ssl/OpenSSL with TLS 1.3 | TCP; mutual TLS by default plus a shared secret of at least 32 UTF-8 bytes |
 | Trap caching/replay | redis, redis-server | Requires Redis 5.0+ |
-| SNMPv3 decryption | pysnmp, pyasn1, cryptography | Optional |
+| SNMPv3 decryption | pysnmp, pyasn1, cryptography, pycryptodome | Optional package extra; included in the production runtime bundle |
 | Prometheus metrics | (none) | Built-in |
 | eBPF acceleration | bcc, kernel-headers | Kernel 4.18+, optional |
 
@@ -341,11 +367,11 @@ TrapNinja requires root privileges for raw socket access:
 
 ```bash
 # Run with sudo
-sudo python3.12 -O trapninja.py
-
-# Or set capabilities (less secure)
-sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/python3.12
+sudo python3.12 -O trapninja.py daemon foreground
 ```
+
+Do not grant capture capabilities to the shared system Python binary. Use the
+site-managed systemd service and least-privilege service configuration instead.
 
 ### Redis Connection Failed
 
@@ -386,6 +412,14 @@ python3.12 -c "from cryptography.fernet import Fernet; print('OK')"
 
 ## Updating
 
+For production, rerun the Ansible deployment workflow at the start of this
+guide, selecting the required branch/tag. Do not upgrade individual production
+dependencies with `pip`. For HA upgrades from 0.8.8 or earlier, provision the
+shared secret and TLS configuration first and coordinate both peers; see
+[HA upgrade compatibility](HA.md#upgrade-compatibility).
+
+For development environments only:
+
 ```bash
 # Update Python packages
 pip3.12 install --break-system-packages --upgrade \
@@ -405,7 +439,6 @@ sudo systemctl disable trapninja
 # Remove Python packages
 pip3.12 uninstall -y scapy redis pysnmp pyasn1 cryptography
 
-# Remove configuration (optional)
-sudo rm -rf /etc/trapninja
-sudo rm -rf /var/log/trapninja
+# Retain configuration and logs until backups and rollback requirements
+# have been reviewed. Remove only explicitly approved files.
 ```

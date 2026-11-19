@@ -1,12 +1,15 @@
 # TrapNinja Refactoring Plan (v0.7.13 -- Superseded)
 
-> **This document is superseded.** For the current refactoring plan and status, see:
-> - [CODE-REVIEW-REFACTORING-ANALYSIS.md](CODE-REVIEW-REFACTORING-ANALYSIS.md) -- active refactoring plan
-> - [REFACTORING-STATUS.md](REFACTORING-STATUS.md) -- current status and verification
+> **This document is superseded.** Later historical plan and status snapshots:
+> - [CODE-REVIEW-REFACTORING-ANALYSIS.md](CODE-REVIEW-REFACTORING-ANALYSIS.md)
+> - [REFACTORING-STATUS.md](REFACTORING-STATUS.md)
+>
+> These are dated records, not the current backlog. Use
+> [ARCHITECTURE.md](../ARCHITECTURE.md) for current structure.
 
 **Document Version:** 1.2
 **Last Updated:** December 31, 2025
-**TrapNinja Version:** 0.7.13 (current version is 0.8.0)
+**TrapNinja Version:** 0.7.13 (historical)
 
 ## Executive Summary
 
