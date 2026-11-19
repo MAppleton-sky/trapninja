@@ -1,7 +1,7 @@
 # TrapNinja Documentation Index
 
 **Last Updated**: 2026-11-16
-**TrapNinja Version**: 0.12.0 (Beta)
+**TrapNinja Version**: 0.12.1 (Beta)
 
 Current application references live here. Root README/contributor guidance,
 the historical development changelog, and the separate TrapDojo design documents

@@ -47,6 +47,52 @@ class TestCreateArgumentParser:
         assert has_subparsers
 
 
+class TestRootOptionIsolation:
+    """Keep legacy root options from interpreting hierarchical command options."""
+
+    @pytest.mark.parametrize("sources", [
+        ['--source', '192.0.2.10', '--source', '198.51.100.10'],
+        ['--source=192.0.2.10', '--source=198.51.100.10'],
+    ])
+    def test_capture_sources_reach_leaf_parser(self, sources):
+        """Repeatable capture sources must bypass colliding root legacy prefixes."""
+        from trapninja.cli.parser import create_argument_parser
+
+        args = create_argument_parser().parse_args([
+            '--json', 'capture', 'start', '--name', 'quiet-device-test',
+            *sources, '--interface', 'ens192', '--ports', '162,1162', '--duration', '1h',
+        ])
+
+        assert args.command_category == 'capture'
+        assert args.source == ['192.0.2.10', '198.51.100.10']
+        assert args.capture_ports == (162, 1162)
+        assert args.capture_interface == 'ens192'
+        assert args.json is True
+        assert args.source_filter is None
+        assert args.sources == 10
+        assert args.ports is None
+
+    def test_root_options_require_full_names(self):
+        """Root abbreviations must not claim options intended for nested parsers."""
+        from trapninja.cli.parser import create_argument_parser
+
+        with pytest.raises(SystemExit) as failure:
+            create_argument_parser().parse_args(['--config-d=/tmp/trapninja-test'])
+
+        assert failure.value.code == 2
+
+    def test_exact_legacy_options_remain_supported(self):
+        """Existing automation using complete legacy flag names remains compatible."""
+        from trapninja.cli.parser import create_argument_parser
+
+        args = create_argument_parser().parse_args([
+            '--source-filter', '192.0.2.10', '--sources', '5',
+        ])
+
+        assert args.source_filter == '192.0.2.10'
+        assert args.sources == 5
+
+
 class TestCategorySubparsers:
     """Tests for category subparsers."""
 

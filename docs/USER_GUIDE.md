@@ -1,6 +1,6 @@
 # TrapNinja User Guide
 
-**Version 0.12.0**
+**Version 0.12.1**
 
 A high-performance SNMP trap forwarder for telecommunications environments.
 

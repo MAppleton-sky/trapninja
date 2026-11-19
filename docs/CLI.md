@@ -60,6 +60,10 @@ completion; stop acknowledges a request, not completed finalization. Root-level
 `--json` enables structured output. For unattended capture use a managed systemd
 unit with `KillMode=control-group`; no built-in detached mode is provided.
 
+Use the full option names shown above: repeat `--source` for multiple devices
+and use plural `--ports` for UDP ports. Root-level options also require their
+full names as of 0.12.1; documented full legacy flags remain supported.
+
 The recorder requires platform-provisioned tcpdump with ingress capture support
 and appropriate privileges. It preserves sensitive SNMP bytes without changing
 forwarding/HA. See [capture configuration and operating limits](TRAP_CAPTURE.md#phase-1-implementation-0110)
@@ -902,5 +906,5 @@ config_manager.invalidate_cache()
 
 ---
 
-**TrapNinja Version**: 0.12.0
+**TrapNinja Version**: 0.12.1
 **Python Compatibility**: 3.12+

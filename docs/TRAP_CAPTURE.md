@@ -25,6 +25,12 @@ trapninja capture start --name router-link-test --source 192.0.2.10 \
 trapninja capture list
 ```
 
+Use repeatable `--source` and plural `--ports` exactly as shown. Releases before
+0.12.1 can reject `--source` as ambiguous with hidden legacy `--source-filter`
+and `--sources` flags on older Python 3.12 argparse versions. This is a root
+parser bug, not an instruction to replace `--source` with either legacy flag.
+Upgrade to 0.12.1 or later; root options then require their full names.
+
 The controller prints its generated session ID. From another terminal under
 the same OS identity, use `capture stop <session-id>`, then `capture status
 <session-id>` until finalization completes. Ctrl-C/SIGTERM also stop gracefully.

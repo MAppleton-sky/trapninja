@@ -57,6 +57,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.12.1] - 2026-11-19
+
+### Fixed
+
+- Stop legacy root-option abbreviation from rejecting hierarchical capture
+  `--source` arguments as ambiguous with `--source-filter`/`--sources` on older
+  Python 3.12 argparse implementations. Root options now require complete
+  names; exact legacy flags and subcommand options remain supported. No new
+  legacy aliases or forwarding/HA behavior changes.
+- Add regression coverage for repeated/equal-sign capture sources, root-option
+  isolation and exact legacy compatibility, verified against CPython 3.12.0's
+  argparse as well as the local interpreter.
+
 ## [0.12.0] - 2026-11-19
 
 ### Added

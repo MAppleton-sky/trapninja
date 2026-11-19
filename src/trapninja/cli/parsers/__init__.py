@@ -64,6 +64,8 @@ def create_argument_parser() -> argparse.ArgumentParser:
     # Root parser with category overview
     parser = TrapNinjaArgumentParser(
         prog='trapninja',
+        # Older argparse versions scan legacy prefixes before delegating to subcommands.
+        allow_abbrev=False,
         description=textwrap.dedent('''\
             \033[1mTrapNinja - High-Performance SNMP Trap Forwarder\033[0m
 
