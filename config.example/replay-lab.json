@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "environment": "lab",
+  "allowlist": [["192.0.2.200", 1162]],
+  "destinations": [["192.0.2.200", 1162]],
+  "blocked_ips": [],
+  "blocked_traps": [],
+  "blocked_dest": [],
+  "redirected_ips": {},
+  "redirected_oids": {},
+  "redirected_destinations": {},
+  "sources": [],
+  "ports": [],
+  "rate": 50,
+  "timing": "compressed",
+  "max_gap_seconds": 1,
+  "credentials_file": null
+}

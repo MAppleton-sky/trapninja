@@ -152,6 +152,10 @@ class PacketHandler:
         self._cache = None
         self._cache_checked = False
 
+    def _forward_blocked(self, source_ip: str, payload: bytes, destinations: list) -> None:
+        """Forward blocked evidence; isolated replay overrides only this send boundary."""
+        forward_packet(source_ip, payload, destinations)
+
     # -----------------------------------------------------------------
     # Bookkeeping helpers
     # -----------------------------------------------------------------
@@ -394,7 +398,7 @@ class PacketHandler:
                             source_ip, trap_oid, 'blocked'
                         )
                         if config['blocked_dest']:
-                            forward_packet(
+                            self._forward_blocked(
                                 source_ip, payload, config['blocked_dest']
                             )
                         return
@@ -492,7 +496,7 @@ class PacketHandler:
         if trap_oid in config['blocked_traps']:
             self._record_granular_stats(source_ip, trap_oid, 'blocked')
             if config['blocked_dest']:
-                forward_packet(source_ip, payload, config['blocked_dest'])
+                self._forward_blocked(source_ip, payload, config['blocked_dest'])
             return
 
         # IP redirect — exact first, range fallback
@@ -563,7 +567,7 @@ class PacketHandler:
         if trap_oid and trap_oid in config['blocked_traps']:
             self._record_granular_stats(source_ip, trap_oid, 'blocked')
             if config['blocked_dest']:
-                forward_packet(source_ip, payload, config['blocked_dest'])
+                self._forward_blocked(source_ip, payload, config['blocked_dest'])
             logger.debug(f"{log_prefix}Trap blocked by OID filter: {trap_oid}")
             return True
 

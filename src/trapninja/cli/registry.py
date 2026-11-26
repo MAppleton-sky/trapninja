@@ -601,6 +601,11 @@ def _replay_run(args: Namespace) -> int:
     return replay_commands.run_replay(args)
 
 
+def _replay_session(args: Namespace) -> int:
+    from . import replay_commands
+    return replay_commands.run_session_replay(args)
+
+
 def _capture_command(args: Namespace) -> int:
     from .capture_commands import execute_capture
     return execute_capture(args)
@@ -722,6 +727,7 @@ SUBCOMMANDS: Dict[Tuple[str, str], CommandDef] = {
 
     # ----- replay (dev/test tool) -----
     ('replay', 'run'):  CommandDef(_replay_run),
+    ('replay', 'session'): CommandDef(_replay_session),
 }
 
 

@@ -16,6 +16,31 @@ from argparse import Namespace
 logger = logging.getLogger("trapninja")
 
 
+def run_session_replay(args: Namespace) -> int:
+    """Replay a verified capture under a self-contained lab profile and private report."""
+    import json
+    import sys
+    from pathlib import Path
+
+    from ..config import CONFIG_DIR
+    from ..recording.config import CaptureConfig
+    from ..recording.replay_session import run_session
+
+    try:
+        report = run_session(
+            CaptureConfig.load(Path(CONFIG_DIR)), args.session_id, Path(args.test_profile),
+            repeat=args.repeat, dry_run=args.dry_run,
+            preview=not getattr(args, "json", False),
+        )
+        print(json.dumps(report, indent=2))
+        return 0 if report["status"] == "complete" else 130 if report["status"] == "cancelled" else 1
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.error("Session replay failed: %s", error)
+        print(f"ERROR [replay session]: {error}. Check the lab profile, completed capture "
+              "and private storage permissions; use a separate lab host.", file=sys.stderr)
+        return 1
+
+
 def run_replay(args: Namespace) -> int:
     """
     Entry point for: trapninja replay run <capture-file> [options]

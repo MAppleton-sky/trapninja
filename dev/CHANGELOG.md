@@ -57,6 +57,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.13.0] - 2026-11-19
+
+### Added
+
+- Managed `replay session <id> --test-profile <path>` binds a verified capture
+  to a private run report and immutable lab routing snapshot. Reuses existing
+  parsing, OID/IP filtering, routing and forwarding methods in a dedicated
+  process without initializing live HA, Redis or production statistics.
+- Explicit lab-only destination allowlists cover default, blocked and all
+  redirected destinations, with a second check at the send boundary. Managed
+  replay has no production safety bypass or implicit production configuration.
+- Default 50-trap/second playback and one-second compressed idle gaps, optional
+  original timing, bounded repeats, cooperative cancellation and dry-run routing.
+  Bounded offline IPv4 fragment assembly rejects incomplete/ambiguous evidence.
+- Persistent private JSON/Prometheus run reports distinguish selected/processed
+  work, send attempts/failures, cancellation and pending work. UDP send success
+  is explicitly not NMS acceptance.
+- Authorized captured v3 inputs use source USM authentication followed by the
+  existing v3-to-v2c conversion and normal routing. Missing credentials, failed
+  authentication/decryption or lossy conversion stop the run without original
+  v3 fallback. Fresh v3 output/test-identity regeneration remains deferred.
+
+### Documentation
+
+- Connect named recording/import directly to managed replay; distinguish its
+  isolation guarantees from legacy file replay. Correct legacy timing, repeat
+  count and regeneration-fallback descriptions.
+
 ## [0.12.1] - 2026-11-19
 
 ### Fixed

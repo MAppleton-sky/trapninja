@@ -171,7 +171,7 @@ when enabled; see [docs/HA.md](docs/HA.md#authenticated-ha-channel).
 | [docs/HA.md](docs/HA.md) | High Availability configuration |
 | [docs/CONFIG_SYNC.md](docs/CONFIG_SYNC.md) | HA shared-file synchronization and authority |
 | [docs/REPLAY.md](docs/REPLAY.md) | Capture-file replay and safety controls |
-| [docs/TRAP_CAPTURE.md](docs/TRAP_CAPTURE.md) | Named recordings, inspection, archives and retention; later replay design |
+| [docs/TRAP_CAPTURE.md](docs/TRAP_CAPTURE.md) | Named recordings, archives, retention and managed lab session replay |
 | [docs/CACHE.md](docs/CACHE.md) | Trap caching and replay |
 | [docs/METRICS.md](docs/METRICS.md) | Prometheus metrics reference |
 | [docs/GRANULAR_STATS.md](docs/GRANULAR_STATS.md) | Per-IP/OID statistics |
@@ -227,7 +227,7 @@ Default HA timeout plus failover delay is about 5 seconds, not sub-3 seconds.
 
 ## Version
 
-Current version is read from `src/VERSION` (currently 0.12.1 Beta).
+Current version is read from `src/VERSION` (currently 0.13.0 Beta).
 
 See [dev/CHANGELOG.md](dev/CHANGELOG.md) for version history.
 

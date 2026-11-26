@@ -2,7 +2,7 @@
 """
 TrapNinja Replay Parser - Capture file replay subcommands.
 
-Commands: run
+Commands: run, session
 Development/testing tool only — see docs/REPLAY.md
 """
 
@@ -41,6 +41,18 @@ def add_replay_subcommands(subparsers):
     replay_parser.set_defaults(command_category='replay')
 
     replay_cmds = replay_parser.add_subparsers(dest='command', metavar='<command>')
+
+    session_cmd = replay_cmds.add_parser(
+        'session', help='Replay a verified named capture using an explicit lab profile',
+        formatter_class=TrapNinjaHelpFormatter, allow_abbrev=False,
+    )
+    session_cmd.add_argument('session_id', help='Local completed capture session UUID')
+    session_cmd.add_argument('--test-profile', required=True, metavar='PATH',
+                             help='Private lab-only routing profile JSON (no production defaults)')
+    session_cmd.add_argument('--dry-run', action='store_true',
+                             help='Verify, convert and preview routes without sending or waiting')
+    session_cmd.add_argument('--repeat', type=int, default=1, metavar='N',
+                             help='Number of bounded passes, 1-1000 (default: 1)')
 
     # run command
     run_cmd = replay_cmds.add_parser(

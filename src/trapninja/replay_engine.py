@@ -12,8 +12,8 @@ IMPORTANT: This is NOT for use on live production instances.
 Injection point: network.packet_queue (dict format: src_ip, dst_port, payload)
 This is the same queue used by all live capture paths (eBPF, sniff, UDP socket).
 
-Replay metrics are held in-process only and are NEVER merged with production
-counters (_queue_stats, shared stats module, Prometheus metrics files).
+Engine-owned replay counters are separate. Downstream workers still use ordinary
+processing/statistics/cache paths. Use managed session replay for lab isolation.
 """
 
 import atexit

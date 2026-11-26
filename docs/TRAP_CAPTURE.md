@@ -1,6 +1,6 @@
 # Named Trap Capture Sessions
 
-**Status:** Phases 1 and 2 implemented on the feature branch; Phase 3 remains proposed
+**Status:** Phases 1/2 and managed Phase 3 replay implemented; v3 output regeneration deferred
 
 **Date:** 2026-11-19
 
@@ -10,7 +10,9 @@
 
 The architecture below describes the complete target. Implemented behavior is
 described in [Phase 1](#phase-1-implementation-0110) and
-[Phase 2](#phase-2-implementation-0120). Managed session replay remains proposed.
+[Phase 2](#phase-2-implementation-0120) and
+[Phase 3](#phase-3-implementation-0130). The target v3 test-identity output mode
+remains deferred by operator agreement; current managed replay converts v3 to v2c.
 
 ## Phase 1 Implementation (0.11.0)
 
@@ -176,6 +178,93 @@ and return nonzero; the Phase 1 capture-controller gauges are not management
 operation counters. Budget shared CPU/disk for inspection and transfer as well
 as recording. No new Python dependencies, automatic expiry worker, encryption
 scheme or replay command is introduced.
+
+## Phase 3 Implementation (0.13.0)
+
+Named sessions now feed directly into managed lab replay. Export/import is
+unchanged: after transfer, use the **new local imported UUID**.
+
+1. On a **separate lab host**, provision a private mode-0600 routing profile
+   based on [replay-lab.json](../config.example/replay-lab.json).
+   Replace the documentation-only destination with your approved lab receiver
+   in **both** `destinations` and `allowlist`.
+2. Verify and preview without sends or timing waits:
+
+   ```bash
+   trapninja replay session <session-id> --test-profile /etc/trapninja/replay-lab.json --dry-run
+   ```
+
+3. Run, optionally repeating the scenario:
+
+   ```bash
+   trapninja replay session <session-id> --test-profile /etc/trapninja/replay-lab.json --repeat 3
+   ```
+
+The profile is the entire effective lab routing configuration; nothing is
+inherited from production destinations, filters or credential stores.
+Default playback caps the **input trap rate at 50/second**, compresses idle
+gaps to **at most one second**, and runs once. Profiles can set `rate`
+(positive, at most 10,000), `timing` (`compressed` or `original`) and
+`max_gap_seconds` (0-3,600). Original timing still respects the rate cap.
+`--repeat` accepts 1-1,000; Ctrl-C cooperatively cancels. No unbounded-repeat or
+managed safety-bypass flag exists; unset `TRAPNINJA_REPLAY_ALLOW`.
+
+The profile supports numeric IPv4/port `allowlist`, `destinations`, `blocked_dest`,
+`redirected_destinations` (tag-to-endpoint lists), `redirected_ips` (IP/CIDR-to-tag),
+`redirected_oids` (numeric OID-to-tag), `blocked_ips` (IPs/CIDRs), `blocked_traps`
+(numeric OIDs), and optional replay-selection `sources` (IPs/CIDRs) and `ports`.
+Empty sources select all; empty ports use the recording's configured ports.
+Every endpoint, including unused redirections, must be allowlisted. A second
+allowlist check runs at each send boundary. No DNS resolution is used.
+
+Replay locks the session against deletion/pruning, verifies its checksums and
+frames, and starts an independent interpreter with a fixed lab snapshot.
+It reuses the existing parser, OID/range filtering, routing and forwarding
+methods synchronously, without starting live listeners, HA, Redis, worker
+queues or production statistics/metrics. It does **not** exercise capture
+drivers, queue/burst behavior or HA arbitration. Standard forwarding preserves
+the recorded IPv4 source using the existing raw/Scapy sender, so lab socket
+privileges and source-spoofing/egress policy still apply. A live daemon PID
+or uncertain PID state blocks managed replay; the gate alone cannot identify
+a production host. Enforce separate hosts and network egress controls.
+
+Complete nonoverlapping IPv4/UDP fragments are reassembled offline across
+segments. Limits: 64 pending datagrams, 128 fragments/datagram, 4 MiB pending
+payload and 30 seconds of capture time. Overlaps/duplicates, truncation,
+invalid lengths, exceeded bounds and incomplete EOF evidence stop the run
+explicitly. Earlier complete traps may already have been sent: failed runs are
+not transactional. Original capture bytes and timestamps are never rewritten.
+
+**SNMPv3:** provision the authorized source users separately through the
+existing encrypted credential-store interface, then set the profile's absolute
+`credentials_file`. Keys are not included in capture archives or profiles.
+Matching source identity and USM authentication are checked (including SHA-2
+digest lengths); historic engine time is intentionally not a live freshness
+gate. The existing decoder converts to v2c and applies normal lab OID routing.
+Missing/wrong credentials or failed/lossy conversion fail the run without
+encrypted original-byte fallback. A strict varbind-encoding comparison rejects
+conversions that would change the recorded event. Underlying payload-bearing
+decoder diagnostics are not emitted by the isolated worker; failures have
+sanitized warnings, counters and reports. Fresh v3 **output** identities,
+persistent engine state and v3 receiver interoperability remain deferred.
+
+Each invocation prints a new run UUID and private report directory at
+`<storage_root>/.replay-runs/<run-id>/`. `report.json` and `replay.prom`
+persist separately from production metrics, alongside the private request/lab
+snapshot. Root-level `--json` emits one report object, including the effective
+credential-free profile, without the interactive preview. Reports reference
+source/profile digests and distinguish frames,
+datagrams/reassembly, selection, dry-run would-send counts, processing,
+per-destination UDP send outcomes, unread input, pending work and cancellation.
+Processing/send failures return nonzero. `injected` means a synchronous pipeline
+call, not queue acceptance; UDP success does not prove NMS receipt/acceptance.
+No automatic run-report pruning or archive export is implemented.
+
+See [REPLAY.md](REPLAY.md) for the distinction from existing `replay run`.
+Before operational release, qualify actual RHEL privileges, source addressing,
+representative source v3 protocols and lab NMS v2c reception. The separate
+deployment repository must provision the profile/credential permissions and
+lab egress controls; no new dependencies or runtime installation are needed.
 
 ## 1. Purpose and Confirmed Requirements
 
@@ -473,10 +562,10 @@ Queue insertion is not successful delivery. State clearly that UDP send success
 does not prove NMS acceptance. Keep test metrics/files isolated from the live
 daemon and verify isolation through downstream processing.
 
-## 9. Proposed Operator Interface
+## 9. Operator Interface
 
-Capture commands below are implemented by Phases 1/2. The two `replay session`
-commands remain proposed, not implemented:
+Capture commands below are implemented by Phases 1/2; `replay session` is
+implemented by the approved Phase 3 scope documented above:
 
 ```text
 trapninja capture start --name router-link-test --source 192.0.2.10 --source 198.51.100.0/28 --interface eth0 --ports 162,1162 --duration 4h
@@ -528,8 +617,8 @@ Implementation phases, each subject to approval:
 1. Implemented: capture backend/controller, filtering, bounded storage,
    stop/recovery and manifest lifecycle.
 2. Implemented: catalogue, inspection, validated archive transfer and retention controls.
-3. Safe lab session replay, timing/rate controls, v3 test-identity regeneration
-   and reports.
+3. Implemented: safe lab session replay, timing/rate controls, existing v3-to-v2c
+   processing and reports. V3 output/test-identity regeneration is deferred.
 
 Test capture during normal forwarding and HA role changes without modifying
 arbitration. Cover explicit stop/timeout, quiet devices, disk full, recorder
@@ -543,5 +632,5 @@ regression thresholds before implementation; do not infer zero impact merely
 from process isolation.
 
 Phase 1 introduces minor release 0.11.0 with matching changelog, defaults and
-operator guidance. Phase 2 introduces 0.12.0. Phase 3 needs its own approved
-implementation scope and release/version update.
+operator guidance. Phase 2 introduces 0.12.0. The approved Phase 3 scope
+introduces 0.13.0; strict v3 output regeneration requires a later approved change.

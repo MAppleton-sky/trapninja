@@ -1,6 +1,6 @@
 # TrapNinja Architecture
 
-**Version:** 0.12.1
+**Version:** 0.13.0
 **Last Updated:** November 2026
 
 **Feature in progress:** [Named trap capture sessions](TRAP_CAPTURE.md) describes

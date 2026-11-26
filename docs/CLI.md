@@ -81,7 +81,9 @@ before use.
 
 All commands support root-level `--json`. Archives and their parent directories
 must meet the [Phase 2 permissions, format and retention rules](TRAP_CAPTURE.md#phase-2-implementation-0120).
-Encrypted SNMPv3 OIDs remain unknown. Managed `replay session` is not implemented.
+Encrypted SNMPv3 OIDs remain unknown during passive inspection. Managed
+[`replay session`](#managed-session-replay) can authenticate/decrypt authorized
+v3 captures, convert to v2c and evaluate lab OID routes.
 
 ## Module Structure
 
@@ -425,6 +427,23 @@ trapninja replay --help
 
 ### Basic Usage
 
+### Managed Session Replay
+
+```bash
+trapninja replay session <session-id> --test-profile /etc/trapninja/replay-lab.json --dry-run
+trapninja replay session <session-id> --test-profile /etc/trapninja/replay-lab.json --repeat 3
+```
+
+Requires a private, self-contained lab profile and allowlist; after import,
+use the new local UUID. Defaults: 50 traps/second, idle gaps compressed to one
+second, one pass. Ctrl-C cancels. V3 uses explicitly provisioned source
+credentials and existing v3-to-v2c conversion; fresh v3 output is deferred.
+No live HA/cache/statistics initialization or safety overrides.
+See [Phase 3 profiles, reports and limits](TRAP_CAPTURE.md#phase-3-implementation-0130)
+and [REPLAY.md](REPLAY.md) before use on a separate lab host.
+
+### Existing File Replay
+
 ```bash
 # Replay a capture file
 trapninja replay run /path/to/traps.pcap
@@ -437,10 +456,15 @@ trapninja replay run /path/to/traps.pcap --replay-realtime
 
 ```
 
-The current CLI performs one pass per invocation. Although the replay engine
-has an internal pass-count setting, `--replay-count` is not a parser option.
+The file command accepts `--replay-count N` (default 1; 0 loops until interrupted).
+Its timing flag sleeps only positive gaps below five seconds; larger gaps are
+skipped, not capped.
 
 ### SNMPv3 Regeneration
+
+Legacy **file-only** experimental behavior: engine boots/time are simulated
+and regeneration failures can fall back to original bytes. This is not a
+standards-qualified fresh lab identity and is unavailable for managed sessions.
 
 ```bash
 # Regenerate SNMPv3 traps with fresh security state
@@ -906,5 +930,5 @@ config_manager.invalidate_cache()
 
 ---
 
-**TrapNinja Version**: 0.12.1
+**TrapNinja Version**: 0.13.0
 **Python Compatibility**: 3.12+

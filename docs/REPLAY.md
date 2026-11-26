@@ -10,6 +10,45 @@ The capture file replay feature allows you to replay packets from pcap/pcapng ca
 
 ---
 
+## Managed Named-Session Replay (0.13.0)
+
+For retained device-test scenarios, use the integrated recording/catalogue flow
+in [TRAP_CAPTURE.md](TRAP_CAPTURE.md#phase-3-implementation-0130):
+
+```bash
+trapninja replay session <session-id> --test-profile /etc/trapninja/replay-lab.json --dry-run
+trapninja replay session <session-id> --test-profile /etc/trapninja/replay-lab.json --repeat 3
+```
+
+Use the **new local session UUID** after importing an archive to the lab.
+Provision an owned mode-0600 profile from
+[replay-lab.json](../config.example/replay-lab.json), replacing both destination
+and allowlist entries with the approved lab receiver.
+
+Unlike the existing file command described below, managed replay requires a
+self-contained lab routing snapshot, checks every destination against an
+explicit allowlist, runs shared pipeline methods in a dedicated process, and
+never initializes live HA/cache/statistics. It caps input at 50 traps/second
+and compresses idle gaps to one second by default. It supports bounded repeats,
+cooperative cancellation, bounded fragment assembly and persistent private run
+reports/metrics under `<capture-storage>/.replay-runs/<run-id>/`.
+Dry runs verify/convert and evaluate routes without sends or timing waits.
+
+V1/v2c payloads are preserved. V3 requires separately provisioned source
+credentials at the profile's `credentials_file`, authenticates the captured
+input, and uses existing **v3-to-v2c** conversion before normal routing.
+It never falls back to original v3 bytes on failure and does not offer
+`--regenerate-v3`. Fresh v3 output regeneration remains deferred.
+
+Managed replay has **no safety bypass**. Use a separate lab host and infrastructure
+egress controls; the daemon-PID gate is not proof that a host is non-production.
+Send successes are UDP outcomes, not confirmation of NMS receipt or acceptance.
+The remaining sections describe the unchanged **`replay run` file workflow**;
+its weaker isolation and legacy regeneration behavior must not be confused
+with managed session guarantees.
+
+---
+
 ## ⚠ Production Safety Warning
 
 **Replay injects packets into the same pipeline as live traps.**
@@ -85,11 +124,11 @@ Replay packets with inter-packet delays matching the original capture:
 trapninja replay run /path/to/traps.pcap --replay-realtime
 ```
 
-**Note:** Delays are capped at 5 seconds to avoid stalls on large gaps in the capture.
+**Note:** Only positive gaps **below five seconds** are slept; gaps of five
+seconds or longer are skipped, not capped. For explicit gap compression or
+original timing with a rate cap, use managed session replay.
 
-The current CLI performs one pass per invocation. Although the replay engine
-has an internal pass-count setting, no pass-count option is exposed by the
-parser.
+The file command accepts `--replay-count N` (default 1; 0 repeats until interrupted).
 
 ### Dry run (parse and count, do not inject)
 
@@ -170,7 +209,11 @@ The metrics directory is derived from the configured normal log file.
 - `trapninja_replay_packets_skipped` — Packets skipped (non-SNMP port, filtered)
 - `trapninja_replay_packets_failed` — Packets failed (queue full, etc.)
 
-**Important:** These metrics are completely isolated from production counters. They will NOT appear in normal Prometheus scrapes after replay completes.
+**Important:** The file engine's own counters are separate, but its downstream
+workers use ordinary processing/statistics/cache paths and configured
+destinations. Its ephemeral metric file is removed after replay, not all
+possible downstream state. Use managed session replay for explicit downstream
+isolation; do not run the file command on a production host.
 
 ---
 
@@ -187,11 +230,16 @@ Version detection is heuristic (BER/ASN.1 byte parsing) and used for the version
 
 ## SNMPv3 Trap Regeneration
 
-The `--regenerate-v3` flag enables regeneration of SNMPv3 traps with fresh security state. This is useful when:
+The legacy file-only `--regenerate-v3` flag reconstructs SNMPv3 messages using
+configured credentials. It is **not** the planned standards-qualified lab
+test-identity mode: engine boots/time are simulated, persistent engine/nonce
+state and distinct lab identities are not established, and regeneration
+failure can fall back to forwarding the **original bytes**. Do not rely on it
+to solve receiver freshness/authentication requirements. Prefer the managed
+v3-to-v2c flow for the current supported session workflow.
 
-- Original traps were captured with different credentials than your test environment
-- Testing the SNMPv3 decryption/encryption pipeline end-to-end
-- Validating credential configurations before production deployment
+The following describes the existing experimental file behavior, not a
+production acceptance guarantee.
 
 ### How It Works
 
@@ -199,10 +247,9 @@ The `--regenerate-v3` flag enables regeneration of SNMPv3 traps with fresh secur
    `<config-dir>/snmpv3_credentials.json` (production default:
    `/etc/trapninja/snmpv3_credentials.json`)
 2. Trap data is converted to a neutral internal representation (TrapEvent)
-3. A fresh SNMPv3 packet is generated with new:
-   - Message ID and Request ID
-   - Authentication parameters (HMAC using configured auth protocol)
-   - Encryption (if privacy protocol configured)
+3. A reconstructed SNMPv3 packet uses the credential's engine identity,
+   simulated boots/time, generated authentication and optional privacy.
+   The original request ID can be reused.
 4. v1/v2c packets pass through unchanged
 
 ### Requirements
