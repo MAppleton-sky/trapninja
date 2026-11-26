@@ -208,11 +208,29 @@ class TestTrapCacheConnection:
         config = CacheConfig(enabled=True)
         cache = TrapCache(config)
         
-        result = cache.connect()
+        with patch('trapninja.cache.redis_backend._REDIS_CLIENT_MAJOR_VERSION', 6):
+            result = cache.connect()
         
         assert result is True
         assert cache.available is True
         mock_client.ping.assert_called_once()
+        assert "retry_on_timeout" not in mock_redis.Redis.call_args.kwargs
+
+    @patch('trapninja.cache.redis_backend.REDIS_AVAILABLE', True)
+    @patch('trapninja.cache.redis_backend.redis')
+    def test_connect_preserves_timeout_retries_for_legacy_clients(self, mock_redis):
+        """Redis-py versions before 6 need the explicit timeout retry option."""
+        from trapninja.cache.redis_backend import TrapCache, CacheConfig
+
+        mock_client = MagicMock()
+        mock_redis.Redis.return_value = mock_client
+
+        cache = TrapCache(CacheConfig(enabled=True))
+        with patch('trapninja.cache.redis_backend._REDIS_CLIENT_MAJOR_VERSION', 5):
+            result = cache.connect()
+
+        assert result is True
+        assert mock_redis.Redis.call_args.kwargs["retry_on_timeout"] is True
 
     @patch('trapninja.cache.redis_backend.REDIS_AVAILABLE', True)
     @patch('trapninja.cache.redis_backend.redis')

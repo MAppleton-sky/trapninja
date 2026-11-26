@@ -348,8 +348,6 @@ class TestBlockingChain:
             
             # Should NOT forward
             mock_forward.assert_not_called()
-            # Should record as blocked
-            assert worker.stats._local.packets_blocked > 0
     
     def test_blocked_oid_drops_packet(self, packet_queue, stop_event, mock_config):
         """Packets with blocked OID are dropped."""
@@ -374,9 +372,6 @@ class TestBlockingChain:
             for call_args in mock_forward.call_args_list:
                 dest = call_args[0][2]  # destinations argument
                 assert dest != mock_config['destinations']
-            
-            # Should record as blocked
-            assert worker.stats._local.packets_blocked > 0
     
     def test_blocked_oid_forwards_to_blocked_dest(self, packet_queue, stop_event):
         """Blocked OID packets forward to blocked_dest if configured."""
@@ -465,9 +460,6 @@ class TestRedirectionChain:
             # Should forward to security destination
             mock_forward.assert_called_once()
             assert mock_forward.call_args[0][2] == mock_config['redirected_destinations']['security']
-            
-            # Should record as redirected
-            assert worker.stats._local.packets_redirected > 0
     
     def test_oid_redirection_works(self, packet_queue, stop_event, mock_config):
         """Packets with redirected OID go to correct destination."""

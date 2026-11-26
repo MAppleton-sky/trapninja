@@ -373,7 +373,11 @@ class TestConfigSyncManagerPrimary:
         )
         
         manager._is_primary = True
-        manager.set_primary(False)
+        with patch('trapninja.ha.sync.manager.threading.Thread') as thread:
+            manager.set_primary(False)
+
+        thread.assert_called_once_with(target=manager._pull_configs_async, daemon=True)
+        thread.return_value.start.assert_called_once()
         
         assert manager._is_primary is False
 

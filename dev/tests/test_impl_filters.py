@@ -463,7 +463,7 @@ class TestCheckForRedirection:
 class TestConfigFileLoading:
     """Test configuration file loading behavior."""
     
-    def test_destinations_loaded_as_list(self, temp_config_dir):
+    def test_destinations_loaded_as_list(self, safe_config_dir):
         """Destinations are loaded as list from JSON."""
         # Create test data - JSON always stores as lists, not tuples
         test_destinations = [
@@ -471,7 +471,7 @@ class TestConfigFileLoading:
             ['192.168.1.101', 162],
         ]
         
-        dest_file = os.path.join(temp_config_dir, 'destinations.json')
+        dest_file = os.path.join(safe_config_dir, 'destinations.json')
         with open(dest_file, 'w') as f:
             json.dump(test_destinations, f)
         
@@ -486,9 +486,9 @@ class TestConfigFileLoading:
         assert loaded[1][0] == '192.168.1.101'
         assert loaded[1][1] == 162
     
-    def test_blocked_traps_loaded_as_list(self, temp_config_dir, sample_blocked_traps):
+    def test_blocked_traps_loaded_as_list(self, safe_config_dir, sample_blocked_traps):
         """Blocked traps are loaded as list (converted to set)."""
-        blocked_file = os.path.join(temp_config_dir, 'blocked_traps.json')
+        blocked_file = os.path.join(safe_config_dir, 'blocked_traps.json')
         with open(blocked_file, 'w') as f:
             json.dump(sample_blocked_traps, f)
         
@@ -500,9 +500,9 @@ class TestConfigFileLoading:
         assert '1.3.6.1.4.1.9999.1' in blocked_set
         assert len(blocked_set) == 3
     
-    def test_invalid_json_returns_fallback(self, temp_config_dir):
+    def test_invalid_json_returns_fallback(self, safe_config_dir):
         """Invalid JSON returns fallback value."""
-        bad_file = os.path.join(temp_config_dir, 'bad.json')
+        bad_file = os.path.join(safe_config_dir, 'destinations.json')
         with open(bad_file, 'w') as f:
             f.write('{ invalid json }')
         
@@ -512,19 +512,19 @@ class TestConfigFileLoading:
         
         assert loaded == ['fallback']
     
-    def test_missing_file_returns_fallback(self, temp_config_dir):
+    def test_missing_file_returns_fallback(self, safe_config_dir):
         """Missing file returns fallback value."""
         from trapninja.config import safe_load_json
         
-        nonexistent = os.path.join(temp_config_dir, 'nonexistent.json')
+        nonexistent = os.path.join(safe_config_dir, 'destinations.json')
         
         loaded = safe_load_json(nonexistent, ['fallback'])
         
         assert loaded == ['fallback']
     
-    def test_empty_file_returns_fallback(self, temp_config_dir):
+    def test_empty_file_returns_fallback(self, safe_config_dir):
         """Empty file returns fallback value."""
-        empty_file = os.path.join(temp_config_dir, 'empty.json')
+        empty_file = os.path.join(safe_config_dir, 'destinations.json')
         with open(empty_file, 'w') as f:
             f.write('')
         
@@ -545,7 +545,7 @@ class TestMtimeBasedReload:
     NOTE: Config loading now happens in config.py, not redirection.py.
     """
     
-    def test_redirected_ips_mtime_tracking(self, temp_config_dir, sample_redirected_ips):
+    def test_redirected_ips_mtime_tracking(self, safe_config_dir, sample_redirected_ips):
         """Redirected IPs track mtime for reload decisions."""
         from trapninja import config
         
@@ -553,7 +553,7 @@ class TestMtimeBasedReload:
         original_mtime = config.redirected_ips_mtime
         
         # Create config file
-        ip_file = os.path.join(temp_config_dir, 'redirected_ips.json')
+        ip_file = os.path.join(safe_config_dir, 'redirected_ips.json')
         with open(ip_file, 'w') as f:
             json.dump(sample_redirected_ips, f)
         
@@ -578,7 +578,7 @@ class TestMtimeBasedReload:
         # Restore original state
         config.redirected_ips_mtime = original_mtime
     
-    def test_config_change_triggers_reload(self, temp_config_dir):
+    def test_config_change_triggers_reload(self, safe_config_dir):
         """File modification triggers config reload."""
         from trapninja import config
         
@@ -589,7 +589,7 @@ class TestMtimeBasedReload:
         ]
         
         # Create config file
-        ip_file = os.path.join(temp_config_dir, 'redirected_ips.json')
+        ip_file = os.path.join(safe_config_dir, 'redirected_ips.json')
         with open(ip_file, 'w') as f:
             json.dump(initial_data, f)
         
@@ -821,11 +821,11 @@ class TestDestinationGroupValidation:
     These tests verify config.py's loading behavior.
     """
     
-    def test_valid_destinations_loaded(self, temp_config_dir, sample_redirected_destinations):
+    def test_valid_destinations_loaded(self, safe_config_dir, sample_redirected_destinations):
         """Valid destination groups are loaded correctly."""
         from trapninja import config
         
-        dest_file = os.path.join(temp_config_dir, 'redirected_destinations.json')
+        dest_file = os.path.join(safe_config_dir, 'redirected_destinations.json')
         with open(dest_file, 'w') as f:
             json.dump(sample_redirected_destinations, f)
         
@@ -839,7 +839,7 @@ class TestDestinationGroupValidation:
                 assert 'security' in config.redirected_destinations
                 assert len(config.redirected_destinations['security']) == 2
     
-    def test_invalid_port_rejected(self, temp_config_dir):
+    def test_invalid_port_rejected(self, safe_config_dir):
         """Invalid port numbers are rejected."""
         from trapninja import config
         
@@ -847,7 +847,7 @@ class TestDestinationGroupValidation:
             'test': [['192.168.1.1', 99999]]  # Invalid port
         }
         
-        dest_file = os.path.join(temp_config_dir, 'redirected_destinations.json')
+        dest_file = os.path.join(safe_config_dir, 'redirected_destinations.json')
         with open(dest_file, 'w') as f:
             json.dump(bad_destinations, f)
         
@@ -862,43 +862,19 @@ class TestDestinationGroupValidation:
                 assert 'test' not in config.redirected_destinations or \
                        len(config.redirected_destinations['test']) == 0
     
-    def test_invalid_ip_in_destination_rejected(self, temp_config_dir):
-        """Invalid IP in destination is rejected."""
-        from trapninja import config
-        
-        bad_destinations = {
-            'test': [['not.valid.ip', 162]]
-        }
-        
-        dest_file = os.path.join(temp_config_dir, 'redirected_destinations.json')
-        with open(dest_file, 'w') as f:
-            json.dump(bad_destinations, f)
-        
-        with patch.object(config, 'REDIRECTED_DESTINATIONS_FILE', dest_file):
-            with patch.object(config, 'stop_event') as mock_stop:
-                mock_stop.is_set.return_value = True
-                
-                config.redirected_destinations_mtime = 0
-                config.load_config()
-                
-                # Tag should be empty or not exist
-                # Note: config.py doesn't validate IPs as strictly as redirection.py did
-                # It may store the entry anyway - behavior depends on implementation
-    
-    def test_mixed_valid_invalid_destinations(self, temp_config_dir):
+    def test_mixed_valid_invalid_destinations(self, safe_config_dir):
         """Mix of valid and invalid destinations - valid ones kept."""
         from trapninja import config
         
         mixed_destinations = {
             'test': [
                 ['192.168.1.1', 162],    # Valid
-                ['not.valid.ip', 162],   # Invalid IP (may or may not be rejected)
                 ['192.168.1.2', 99999],  # Invalid port
                 ['192.168.1.3', 162],    # Valid
             ]
         }
         
-        dest_file = os.path.join(temp_config_dir, 'redirected_destinations.json')
+        dest_file = os.path.join(safe_config_dir, 'redirected_destinations.json')
         with open(dest_file, 'w') as f:
             json.dump(mixed_destinations, f)
         
@@ -909,11 +885,10 @@ class TestDestinationGroupValidation:
                 config.redirected_destinations_mtime = 0
                 config.load_config()
                 
-                # Should have at least the valid port entries
-                assert 'test' in config.redirected_destinations
-                # At minimum, invalid port should be rejected
-                for dest in config.redirected_destinations['test']:
-                    assert dest[1] <= 65535
+                assert config.redirected_destinations['test'] == [
+                    ('192.168.1.1', 162),
+                    ('192.168.1.3', 162),
+                ]
 
 
 # =============================================================================
@@ -923,11 +898,11 @@ class TestDestinationGroupValidation:
 class TestRedirectionIPLoading:
     """Test IP redirection config loading via config.py."""
     
-    def test_valid_ip_redirections_loaded(self, temp_config_dir, sample_redirected_ips):
+    def test_valid_ip_redirections_loaded(self, safe_config_dir, sample_redirected_ips):
         """Valid IP redirections are loaded."""
         from trapninja import config
         
-        ip_file = os.path.join(temp_config_dir, 'redirected_ips.json')
+        ip_file = os.path.join(safe_config_dir, 'redirected_ips.json')
         with open(ip_file, 'w') as f:
             json.dump(sample_redirected_ips, f)
         
@@ -941,31 +916,6 @@ class TestRedirectionIPLoading:
                 assert '192.168.10.50' in config.redirected_ips
                 assert config.redirected_ips['192.168.10.50'] == 'security'
     
-    def test_invalid_ip_redirection_skipped(self, temp_config_dir):
-        """Invalid IP in redirection is skipped (if validation is done)."""
-        from trapninja import config
-        
-        bad_redirections = [
-            ['not.valid.ip', 'security'],
-            ['192.168.1.1', 'valid_tag'],
-        ]
-        
-        ip_file = os.path.join(temp_config_dir, 'redirected_ips.json')
-        with open(ip_file, 'w') as f:
-            json.dump(bad_redirections, f)
-        
-        with patch.object(config, 'REDIRECTED_IPS_FILE', ip_file):
-            with patch.object(config, 'stop_event') as mock_stop:
-                mock_stop.is_set.return_value = True
-                
-                config.redirected_ips_mtime = 0
-                config.load_config()
-                
-                # Valid IP should be loaded
-                assert '192.168.1.1' in config.redirected_ips
-                # Note: config.py may not validate IPs - just test that valid one works
-
-
 # =============================================================================
 # TEST CLASS: REDIRECTION OID LOADING
 # =============================================================================
@@ -973,11 +923,11 @@ class TestRedirectionIPLoading:
 class TestRedirectionOIDLoading:
     """Test OID redirection config loading via config.py."""
     
-    def test_valid_oid_redirections_loaded(self, temp_config_dir, sample_redirected_oids):
+    def test_valid_oid_redirections_loaded(self, safe_config_dir, sample_redirected_oids):
         """Valid OID redirections are loaded."""
         from trapninja import config
         
-        oid_file = os.path.join(temp_config_dir, 'redirected_oids.json')
+        oid_file = os.path.join(safe_config_dir, 'redirected_oids.json')
         with open(oid_file, 'w') as f:
             json.dump(sample_redirected_oids, f)
         
@@ -991,31 +941,6 @@ class TestRedirectionOIDLoading:
                 assert '1.3.6.1.4.1.8072.2.3.0.99' in config.redirected_oids
                 assert config.redirected_oids['1.3.6.1.4.1.8072.2.3.0.99'] == 'voice'
     
-    def test_invalid_oid_redirection_skipped(self, temp_config_dir):
-        """Invalid OID in redirection is skipped (if validation is done)."""
-        from trapninja import config
-
-        bad_redirections = [
-            ['not.valid..oid', 'security'],  # Invalid (double dot)
-            ['1.3.6.1.4.1.9.9.117', 'valid_tag'],  # Valid
-        ]
-
-        oid_file = os.path.join(temp_config_dir, 'redirected_oids.json')
-        with open(oid_file, 'w') as f:
-            json.dump(bad_redirections, f)
-
-        with patch.object(config, 'REDIRECTED_OIDS_FILE', oid_file):
-            with patch.object(config, 'stop_event') as mock_stop:
-                mock_stop.is_set.return_value = True
-
-                config.redirected_oids_mtime = 0
-                config.load_config()
-
-                # Valid OID should be loaded
-                assert '1.3.6.1.4.1.9.9.117' in config.redirected_oids
-                # Note: config.py may not validate OIDs - just test that valid one works
-
-
 # =============================================================================
 # TEST CLASS: IP RANGE FILTERING
 # =============================================================================

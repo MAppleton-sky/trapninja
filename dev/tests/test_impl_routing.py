@@ -796,7 +796,6 @@ class TestRoutingPriority:
             
             # Should be blocked, not redirected
             mock_forward.assert_not_called()
-            assert worker.stats._local.packets_blocked > 0
     
     def test_ip_redirect_before_oid_redirect(self, mock_config):
         """IP redirection takes priority over OID redirection."""

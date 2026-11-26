@@ -269,6 +269,61 @@ def temp_config_dir():
 
 
 @pytest.fixture
+def safe_config_dir(tmp_path, monkeypatch):
+    """Provide an isolated config root accepted by the config path allowlist."""
+    from collections import defaultdict
+
+    from trapninja import config as config_module
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    monkeypatch.setattr(config_module, "CONFIG_DIR", str(config_dir))
+
+    config_files = {
+        "MAIN_CONFIG_FILE": "trapninja.json",
+        "DESTINATIONS_FILE": "destinations.json",
+        "BLOCKED_TRAPS_FILE": "blocked_traps.json",
+        "LISTEN_PORTS_FILE": "listen_ports.json",
+        "BLOCKED_IPS_FILE": "blocked_ips.json",
+        "REDIRECTED_IPS_FILE": "redirected_ips.json",
+        "REDIRECTED_OIDS_FILE": "redirected_oids.json",
+        "REDIRECTED_DESTINATIONS_FILE": "redirected_destinations.json",
+        "CACHE_CONFIG_FILE": "cache_config.json",
+        "SNMPV3_CREDENTIALS_FILE": "snmpv3_credentials.json",
+    }
+    for name, filename in config_files.items():
+        monkeypatch.setattr(config_module, name, str(config_dir / filename))
+
+    config_state = {
+        "destinations": [],
+        "blocked_traps": set(),
+        "blocked_ips": set(),
+        "blocked_ip_ranges": [],
+        "redirected_ips": defaultdict(str),
+        "redirected_ip_ranges": [],
+        "redirected_oids": defaultdict(str),
+        "redirected_destinations": defaultdict(list),
+    }
+    for name, value in config_state.items():
+        monkeypatch.setattr(config_module, name, value)
+
+    monkeypatch.setattr(config_module, "LISTEN_PORTS", [162])
+
+    for name in (
+        "dest_mtime",
+        "blocked_mtime",
+        "ports_mtime",
+        "blocked_ips_mtime",
+        "redirected_ips_mtime",
+        "redirected_oids_mtime",
+        "redirected_destinations_mtime",
+    ):
+        monkeypatch.setattr(config_module, name, 0)
+
+    return config_dir
+
+
+@pytest.fixture
 def temp_log_dir():
     """Create a temporary log directory (yields Path object)."""
     with tempfile.TemporaryDirectory() as tmpdir:

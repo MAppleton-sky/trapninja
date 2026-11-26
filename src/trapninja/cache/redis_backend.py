@@ -32,8 +32,10 @@ logger = logging.getLogger("trapninja")
 try:
     import redis
     REDIS_AVAILABLE = True
+    _REDIS_CLIENT_MAJOR_VERSION = int(redis.__version__.split(".", 1)[0])
 except ImportError:
     REDIS_AVAILABLE = False
+    _REDIS_CLIENT_MAJOR_VERSION = None
     logger.debug("Redis package not installed - cache functionality disabled")
 
 
@@ -152,16 +154,22 @@ class TrapCache:
         
         with self._lock:
             try:
-                self._client = redis.Redis(
-                    host=self.config.host,
-                    port=self.config.port,
-                    password=self.config.password,
-                    db=self.config.db,
-                    socket_timeout=self.config.socket_timeout,
-                    socket_connect_timeout=self.config.socket_connect_timeout,
-                    decode_responses=True,
-                    retry_on_timeout=True
-                )
+                client_options = {
+                    "host": self.config.host,
+                    "port": self.config.port,
+                    "password": self.config.password,
+                    "db": self.config.db,
+                    "socket_timeout": self.config.socket_timeout,
+                    "socket_connect_timeout": self.config.socket_connect_timeout,
+                    "decode_responses": True,
+                }
+                if (
+                    _REDIS_CLIENT_MAJOR_VERSION is None
+                    or _REDIS_CLIENT_MAJOR_VERSION < 6
+                ):
+                    client_options["retry_on_timeout"] = True
+
+                self._client = redis.Redis(**client_options)
                 
                 # Test connection
                 self._client.ping()

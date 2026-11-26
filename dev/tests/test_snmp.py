@@ -139,24 +139,6 @@ class TestConfigCache:
         assert len(errors) == 0
 
 
-class TestProcessingStats:
-    """Tests for ProcessingStats class in processing/stats module."""
-
-    def test_stats_initialization(self):
-        """Test ProcessingStats initializes with zeros."""
-        from trapninja.processing.stats import ProcessingStats
-        
-        stats = ProcessingStats()
-        
-        assert stats.packets_processed == 0
-        assert stats.packets_forwarded == 0
-        assert stats.packets_blocked == 0
-        assert stats.packets_redirected == 0
-        assert stats.processing_errors == 0
-        assert stats.fast_path_hits == 0
-        assert stats.slow_path_hits == 0
-
-
 class TestIsSnmpv2c:
     """Tests for is_snmpv2c function."""
 
@@ -626,7 +608,6 @@ class TestCompleteForwardHelper:
         worker = PacketWorker(0, q, stop)
         
         # Mock all the methods
-        worker.stats = MagicMock()
         worker._record_granular_stats = MagicMock()
         worker._store_trap_in_cache = MagicMock()
         
@@ -645,7 +626,6 @@ class TestCompleteForwardHelper:
                 mock_forward.assert_called_once_with(
                     '192.168.1.1', b'test', [('10.0.0.1', 162)]
                 )
-                worker.stats.increment_forwarded.assert_called_once()
                 worker._record_granular_stats.assert_called_once_with(
                     '192.168.1.1', '1.3.6.1.4.1.9999.1', 'forwarded', 'default'
                 )
@@ -664,7 +644,6 @@ class TestCompleteForwardHelper:
         stop = threading.Event()
         worker = PacketWorker(0, q, stop)
         
-        worker.stats = MagicMock()
         worker._record_granular_stats = MagicMock()
         worker._store_trap_in_cache = MagicMock()
         
@@ -678,6 +657,3 @@ class TestCompleteForwardHelper:
                     destination_tag='voice',
                     action='redirected'
                 )
-                
-                worker.stats.increment_redirected.assert_called_once()
-                worker.stats.increment_forwarded.assert_not_called()

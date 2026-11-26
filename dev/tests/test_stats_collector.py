@@ -384,12 +384,6 @@ class TestCollectorExport:
 
         result = collector.export_prometheus()
 
-        # Global counters
-        assert "trapninja_traps_total" in result
-        assert "trapninja_traps_forwarded_total" in result
-        assert "trapninja_traps_blocked_total" in result
-        assert "trapninja_traps_redirected_total" in result
-
         # Global gauges
         assert "trapninja_unique_sources" in result
         assert "trapninja_unique_oids" in result
@@ -436,6 +430,11 @@ class TestCollectorExport:
                               action="forwarded", destination="default")
 
         result = collector.export_prometheus()
+
+        assert "trapninja_traps_total" not in result
+        assert "trapninja_traps_forwarded_total" not in result
+        assert "trapninja_traps_blocked_total" not in result
+        assert "trapninja_traps_redirected_total" not in result
 
         assert "trapninja_ip_rate_per_minute" not in result
         assert "trapninja_oid_rate_per_minute" not in result
@@ -526,8 +525,8 @@ class TestCollectorExport:
         result = collector.export_prometheus()
 
         assert 'env="test"' in result
-        # Global labels must appear on the unlabelled global metrics
-        assert 'trapninja_traps_total{env="test"}' in result
+        # Global labels must appear on emitted metric samples.
+        assert 'trapninja_src_ip_traps_total{env="test",ip="10.0.0.1"} 1' in result
 
     def test_export_prometheus_counter_values_are_correct(self):
         """Counter values in the Prometheus output match recorded counts."""
@@ -542,9 +541,9 @@ class TestCollectorExport:
 
         result = collector.export_prometheus()
 
-        assert "trapninja_traps_total 5" in result
-        assert "trapninja_traps_forwarded_total 3" in result
-        assert "trapninja_traps_blocked_total 2" in result
+        assert 'trapninja_src_ip_traps_total{ip="10.0.0.1"} 5' in result
+        assert 'trapninja_src_ip_blocked_total{ip="10.0.0.1"} 2' in result
+        assert 'trapninja_dest_forwards_total{destination="default"} 3' in result
 
     def test_export_prometheus_created_timestamps_on_counters(self):
         """
@@ -576,12 +575,6 @@ class TestCollectorExport:
                         f"Expected {metric_name}_created after '{line}', "
                         f"got '{next_line}'"
                     )
-
-        # Global counters
-        assert_created_follows_counter("trapninja_traps_total")
-        assert_created_follows_counter("trapninja_traps_forwarded_total")
-        assert_created_follows_counter("trapninja_traps_blocked_total")
-        assert_created_follows_counter("trapninja_traps_redirected_total")
 
         # Per-IP counters
         assert_created_follows_counter("trapninja_src_ip_traps_total")
@@ -616,7 +609,10 @@ class TestCollectorExport:
         result = collector.export_prometheus()
 
         expected_ts = f"{collector._start_time:.3f}"
-        assert f"trapninja_traps_total_created {expected_ts}" in result
+        assert (
+            f'trapninja_src_ip_traps_total_created{{ip="10.0.0.1"}} {expected_ts}'
+            in result
+        )
 
     def test_export_json(self):
         """Test export_json method."""

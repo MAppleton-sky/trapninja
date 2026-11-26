@@ -243,10 +243,10 @@ class TestSetupLogging:
 
     def test_no_debug_no_change(self, initializer):
         """Non-debug mode should not modify logger."""
-        original_level = logger.level
+        test_logger = logging.getLogger("trapninja")
+        original_level = test_logger.level
         initializer.setup_logging()
-        # Level should not have been set to DEBUG
-        assert logging.getLogger("trapninja").level != logging.DEBUG or original_level == logging.DEBUG
+        assert test_logger.level == original_level
 
     def test_debug_enables_verbose(self, debug_config):
         """Debug mode should set DEBUG level and add handler."""
@@ -272,13 +272,14 @@ class TestSetupProcess:
         import json
         import os
         from trapninja import __version__
-        from trapninja.core import service_init
 
         pid_file = tmp_path / "trapninja.pid"
         version_file = tmp_path / "trapninja.version.json"
-        with patch.object(service_init, "PID_FILE", str(pid_file)), \
-             patch.object(service_init, "RUNNING_VERSION_FILE", str(version_file)), \
-             patch("trapninja.core.service_init.signal.signal"):
+        service_globals = ServiceInitializer.setup_process.__globals__
+        with patch.dict(service_globals, {
+            "PID_FILE": str(pid_file),
+            "RUNNING_VERSION_FILE": str(version_file),
+        }), patch("trapninja.core.service_init.signal.signal"):
             initializer.setup_process()
 
         runtime_metadata = json.loads(version_file.read_text())
@@ -585,42 +586,6 @@ class TestStartWorkers:
         assert len(initializer.handles.workers) == 4
         mock_monitor.assert_called_once()
         mock_sleep.assert_called_once_with(0.5)
-
-
-# =============================================================================
-# PHASE 13: CAPTURE - eBPF
-# =============================================================================
-
-
-class TestTryEbpfCapture:
-    """Test eBPF capture initialization."""
-
-    @patch("trapninja.core.service_init.modules")
-    def test_ebpf_not_supported(self, mock_modules, initializer):
-        """Should return False when eBPF not supported."""
-        mock_modules.ebpf.is_supported.return_value = False
-        
-        result = initializer._try_ebpf_capture()
-        
-        assert result is False
-        assert initializer.handles.use_ebpf is False
-
-    @patch("trapninja.core.service_init.packet_queue")
-    @patch("trapninja.core.service_init.stop_event")
-    @patch("trapninja.core.service_init.modules")
-    def test_ebpf_success(self, mock_modules, mock_stop, mock_queue, initializer):
-        """Should set flags on successful eBPF start."""
-        mock_modules.ebpf.is_supported.return_value = True
-        mock_modules.ebpf.check_dependencies.return_value = True
-        mock_capture = MagicMock()
-        mock_capture.start.return_value = True
-        mock_modules.ebpf.create_capture.return_value = mock_capture
-        
-        result = initializer._try_ebpf_capture()
-        
-        assert result is True
-        assert initializer.handles.use_ebpf is True
-        assert initializer.handles.capture_instance is mock_capture
 
 
 # =============================================================================

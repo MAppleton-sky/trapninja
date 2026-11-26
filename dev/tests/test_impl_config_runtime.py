@@ -113,49 +113,56 @@ class TestMtimeChangeDetection:
 class TestSafeJsonLoading:
     """Test safe JSON loading with error handling."""
     
-    def test_safe_load_json_returns_data(self):
+    def test_safe_load_json_returns_data(self, safe_config_dir):
         """safe_load_json returns parsed data on success."""
         import trapninja.config as config_module
         
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump({"test": "value"}, f)
-            temp_file = f.name
-        
-        try:
-            result = config_module.safe_load_json(temp_file, {})
-            assert result == {"test": "value"}
-        finally:
-            os.unlink(temp_file)
+        config_file = safe_config_dir / "destinations.json"
+        config_file.write_text(json.dumps({"test": "value"}))
+
+        result = config_module.safe_load_json(str(config_file), {})
+        assert result == {"test": "value"}
     
-    def test_safe_load_json_returns_fallback_on_missing(self):
+    def test_safe_load_json_returns_fallback_on_missing(self, safe_config_dir):
         """safe_load_json returns fallback when file missing."""
         import trapninja.config as config_module
         
-        result = config_module.safe_load_json("/nonexistent/file.json", {"default": True})
+        config_file = safe_config_dir / "destinations.json"
+        result = config_module.safe_load_json(str(config_file), {"default": True})
         assert result == {"default": True}
     
-    def test_safe_load_json_returns_fallback_on_invalid_json(self):
+    def test_safe_load_json_returns_fallback_on_invalid_json(self, safe_config_dir):
         """safe_load_json returns fallback on JSON parse error."""
         import trapninja.config as config_module
         
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            f.write("not valid json {{{")
-            temp_file = f.name
-        
-        try:
-            result = config_module.safe_load_json(temp_file, [])
-            assert result == []
-        finally:
-            os.unlink(temp_file)
+        config_file = safe_config_dir / "destinations.json"
+        config_file.write_text("not valid json {{{")
+
+        result = config_module.safe_load_json(str(config_file), [])
+        assert result == []
     
-    def test_safe_load_json_handles_permission_error(self):
+    def test_safe_load_json_handles_permission_error(self, safe_config_dir):
         """safe_load_json handles permission errors gracefully."""
         import trapninja.config as config_module
         
         with patch('builtins.open', side_effect=PermissionError("denied")):
             with patch('os.path.exists', return_value=True):
-                result = config_module.safe_load_json("/some/file.json", {"fallback": 1})
+                result = config_module.safe_load_json(
+                    str(safe_config_dir / "destinations.json"), {"fallback": 1}
+                )
                 assert result == {"fallback": 1}
+
+    def test_safe_load_json_rejects_path_outside_config_dir(self, safe_config_dir):
+        """safe_load_json rejects even allowlisted filenames outside CONFIG_DIR."""
+        import trapninja.config as config_module
+
+        outside_dir = safe_config_dir.parent / "outside"
+        outside_dir.mkdir()
+        outside_file = outside_dir / "destinations.json"
+        outside_file.write_text(json.dumps({"unsafe": True}))
+
+        result = config_module.safe_load_json(str(outside_file), {"fallback": True})
+        assert result == {"fallback": True}
 
 
 # =============================================================================
@@ -164,128 +171,20 @@ class TestSafeJsonLoading:
 
 class TestDestinationsReload:
     """Test destination configuration hot reload."""
-    
-    def test_destinations_loaded_as_list(self):
-        """Destinations are loaded as list of [ip, port] pairs."""
-        import trapninja.config as config_module
-        
-        # destinations global should be a list
-        assert isinstance(config_module.destinations, list)
-    
-    def test_empty_destinations_not_applied(self):
+
+    def test_empty_destinations_not_applied(self, safe_config_dir):
         """Empty destinations list does not override current config."""
         import trapninja.config as config_module
         
-        # Store original
-        original = config_module.destinations.copy() if config_module.destinations else []
-        
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump([], f)  # Empty list
-            temp_file = f.name
-        
-        try:
-            with patch.object(config_module, 'DESTINATIONS_FILE', temp_file):
-                with patch.object(config_module, 'dest_mtime', 0):
-                    with patch.object(config_module, 'stop_event') as mock_stop:
-                        mock_stop.is_set.return_value = True
-                        
-                        config_module.load_config()
-                        
-                        # Empty destinations should trigger warning, not crash
-        finally:
-            os.unlink(temp_file)
-    
-    def test_destination_format_validation(self):
-        """Destinations must be [ip, port] format."""
-        import trapninja.config as config_module
-        
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump([["192.168.1.100", 162], ["10.0.0.1", 163]], f)
-            temp_file = f.name
-        
-        try:
-            data = config_module.safe_load_json(temp_file, [])
-            
-            # Each entry should be [ip, port]
-            for entry in data:
-                assert isinstance(entry, list)
-                assert len(entry) == 2
-        finally:
-            os.unlink(temp_file)
+        original = [["192.0.2.1", 162]]
+        config_module.destinations = original.copy()
+        (safe_config_dir / "destinations.json").write_text("[]")
+        with patch.object(config_module, 'stop_event') as mock_stop:
+            mock_stop.is_set.return_value = True
 
+            config_module.load_config()
 
-# =============================================================================
-# TEST CLASS: BLOCKED IPS RELOAD
-# =============================================================================
-
-class TestBlockedIPsReload:
-    """Test blocked IPs configuration hot reload."""
-    
-    def test_blocked_ips_stored_as_set(self):
-        """Blocked IPs are stored as set for O(1) lookup."""
-        import trapninja.config as config_module
-        
-        # blocked_ips should be a set
-        assert isinstance(config_module.blocked_ips, set)
-    
-    def test_blocked_ips_reload_updates_set(self):
-        """Reloading blocked IPs updates the set."""
-        import trapninja.config as config_module
-        
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump(["10.0.0.1", "10.0.0.2", "10.0.0.3"], f)
-            temp_file = f.name
-        
-        try:
-            with patch.object(config_module, 'BLOCKED_IPS_FILE', temp_file):
-                with patch.object(config_module, 'blocked_ips_mtime', 0):
-                    with patch.object(config_module, 'stop_event') as mock_stop:
-                        mock_stop.is_set.return_value = True
-                        
-                        config_module.load_config()
-                        
-                        # Check if IPs are in the set
-                        # Note: actual behavior depends on implementation
-        finally:
-            os.unlink(temp_file)
-    
-    def test_blocked_ip_lookup_is_efficient(self):
-        """Blocked IP lookup should be O(1) using set."""
-        import trapninja.config as config_module
-        
-        # Create a large set
-        test_set = set(f"10.0.0.{i}" for i in range(256))
-        
-        # Lookup should be constant time
-        assert "10.0.0.100" in test_set
-        assert "192.168.1.1" not in test_set
-
-
-# =============================================================================
-# TEST CLASS: BLOCKED TRAPS RELOAD
-# =============================================================================
-
-class TestBlockedTrapsReload:
-    """Test blocked traps (OIDs) configuration hot reload."""
-    
-    def test_blocked_traps_stored_as_set(self):
-        """Blocked traps are stored as set for O(1) lookup."""
-        import trapninja.config as config_module
-        
-        # blocked_traps should be a set
-        assert isinstance(config_module.blocked_traps, set)
-    
-    def test_blocked_oid_lookup_efficiency(self):
-        """Blocked OID lookup should be efficient."""
-        # Create test set with OIDs
-        test_set = {
-            "1.3.6.1.4.1.9.9.43.2.0.1",
-            "1.3.6.1.4.1.9.9.43.2.0.2",
-            "1.3.6.1.6.3.1.1.5.1",
-        }
-        
-        assert "1.3.6.1.6.3.1.1.5.1" in test_set
-        assert "1.3.6.1.6.3.1.1.5.2" not in test_set
+        assert config_module.destinations == original
 
 
 # =============================================================================
@@ -294,86 +193,21 @@ class TestBlockedTrapsReload:
 
 class TestListenPortsReload:
     """Test listen ports configuration hot reload."""
-    
-    def test_ports_validated_as_integers(self):
-        """Listen ports must be valid integers 1-65535."""
-        import trapninja.config as config_module
-        
-        # Valid port validation
-        valid_ports = []
-        for port in [162, 1162, 2162]:
-            try:
-                port_num = int(port)
-                if 1 <= port_num <= 65535:
-                    valid_ports.append(port_num)
-            except (ValueError, TypeError):
-                pass
-        
-        assert valid_ports == [162, 1162, 2162]
-    
-    def test_invalid_ports_filtered(self):
-        """Invalid ports are filtered out."""
-        test_ports = [162, -1, 0, 65536, "invalid", 1162]
-        
-        valid_ports = []
-        for port in test_ports:
-            try:
-                port_num = int(port)
-                if 1 <= port_num <= 65535:
-                    valid_ports.append(port_num)
-            except (ValueError, TypeError):
-                pass
-        
-        assert valid_ports == [162, 1162]
-    
-    def test_nested_port_arrays_flattened(self):
-        """Nested port arrays are flattened."""
-        nested = [[162], [1162, 2162]]
-        
-        # Flatten logic
-        flattened = [item for sublist in nested for item in sublist]
-        
-        assert flattened == [162, 1162, 2162]
-    
-    def test_callback_triggered_on_port_change(self):
+
+    def test_callback_triggered_on_port_change(self, safe_config_dir):
         """Callback is called when ports change."""
         import trapninja.config as config_module
         
         callback = MagicMock()
-        
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump([162, 1162], f)
-            temp_file = f.name
-        
-        try:
-            with patch.object(config_module, 'LISTEN_PORTS_FILE', temp_file):
-                with patch.object(config_module, 'ports_mtime', 0):
-                    with patch.object(config_module, 'LISTEN_PORTS', [162]):  # Different from file
-                        with patch.object(config_module, 'stop_event') as mock_stop:
-                            mock_stop.is_set.return_value = True
-                            
-                            # The callback should be called if ports differ
-                            config_module.load_config(restart_udp_listeners_callback=callback)
-        finally:
-            os.unlink(temp_file)
-    
-    def test_default_port_used_when_invalid(self):
-        """Default port 162 used when all ports invalid."""
-        test_ports = [-1, 0, "invalid"]
-        
-        valid_ports = []
-        for port in test_ports:
-            try:
-                port_num = int(port)
-                if 1 <= port_num <= 65535:
-                    valid_ports.append(port_num)
-            except (ValueError, TypeError):
-                pass
-        
-        if not valid_ports:
-            valid_ports = [162]
-        
-        assert valid_ports == [162]
+
+        (safe_config_dir / "listen_ports.json").write_text("[162, 1162]")
+        with patch.object(config_module, 'stop_event') as mock_stop:
+            mock_stop.is_set.return_value = True
+
+            config_module.load_config(restart_udp_listeners_callback=callback)
+
+        assert config_module.LISTEN_PORTS == [162, 1162]
+        callback.assert_called_once_with()
 
 
 # =============================================================================
@@ -404,17 +238,6 @@ class TestRedirectionConfigReload:
         from trapninja import config
         
         assert hasattr(config.redirected_destinations, 'get')
-    
-    def test_load_redirection_config_loads_all(self):
-        """load_redirection_config loads IPs, OIDs, and destinations."""
-        from trapninja.redirection import load_redirection_config
-        
-        ips, oids, destinations = load_redirection_config()
-        
-        # Should return three values
-        assert ips is not None
-        assert oids is not None
-        assert destinations is not None
     
     def test_cache_cleared_on_config_reload(self):
         """LRU cache is cleared when config reloads."""
@@ -865,36 +688,18 @@ class TestRuntimeBehaviorEffects:
 class TestConfigChangeReturnValue:
     """Test load_config return value indicating changes."""
     
-    def test_returns_true_when_config_changed(self):
+    def test_returns_true_when_config_changed(self, safe_config_dir):
         """load_config returns True when any config changed."""
         import trapninja.config as config_module
         
-        # Create temp file with different content
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            json.dump([["10.10.10.10", 162]], f)
-            temp_file = f.name
-        
-        try:
-            with patch.object(config_module, 'DESTINATIONS_FILE', temp_file):
-                with patch.object(config_module, 'dest_mtime', 0):  # Force reload
-                    with patch.object(config_module, 'stop_event') as mock_stop:
-                        mock_stop.is_set.return_value = True
-                        
-                        result = config_module.load_config()
-                        
-                        # Should indicate change occurred
-                        assert result is True
-        finally:
-            os.unlink(temp_file)
-    
-    def test_returns_false_when_no_change(self):
-        """load_config returns False when no config changed."""
-        import trapninja.config as config_module
-        
-        # When all mtimes match, no reload happens
-        # This is implementation-dependent
-        pass
+        config_file = safe_config_dir / "destinations.json"
+        config_file.write_text(json.dumps([["10.10.10.10", 162]]))
+        with patch.object(config_module, 'stop_event') as mock_stop:
+            mock_stop.is_set.return_value = True
 
+            result = config_module.load_config()
+
+        assert result is True
 
 # =============================================================================
 # TEST CLASS: INTERFACE AUTO-DETECTION
@@ -940,32 +745,22 @@ class TestInterfaceAutoDetection:
 class TestSaveCacheConfig:
     """Test cache configuration saving."""
     
-    def test_save_cache_config_writes_json(self):
+    def test_save_cache_config_writes_json(self, safe_config_dir):
         """save_cache_config writes config to JSON file."""
         import trapninja.config as config_module
         
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            temp_file = f.name
-        
-        try:
-            with patch.object(config_module, 'CACHE_CONFIG_FILE', temp_file):
-                config = {
-                    'enabled': True,
-                    'host': '10.0.0.1',
-                    'port': 6380,
-                }
-                
-                result = config_module.save_cache_config(config)
-                
-                assert result is True
-                
-                # Verify file contents
-                with open(temp_file, 'r') as f:
-                    saved = json.load(f)
-                    assert saved['enabled'] is True
-                    assert saved['host'] == '10.0.0.1'
-        finally:
-            os.unlink(temp_file)
+        config = {
+            'enabled': True,
+            'host': '10.0.0.1',
+            'port': 6380,
+        }
+
+        result = config_module.save_cache_config(config)
+
+        assert result is True
+        saved = json.loads((safe_config_dir / "cache_config.json").read_text())
+        assert saved['enabled'] is True
+        assert saved['host'] == '10.0.0.1'
     
     def test_save_cache_config_handles_error(self):
         """save_cache_config handles write errors gracefully."""
