@@ -23,7 +23,7 @@ redis>=4.0.0
 # SNMPv3 decryption support
 # Enables decryption of encrypted SNMPv3 traps
 pysnmp>=4.4.12
-pyasn1>=0.4.8
+pyasn1>=0.6.5
 
 # Cryptography for credential encryption (Fernet-based secure storage)
 # Used by: SNMPv3 credential store, secure configuration

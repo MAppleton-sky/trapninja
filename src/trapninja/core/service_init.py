@@ -754,7 +754,7 @@ class ServiceInitializer:
                 )
                 logger.info(
                     "  To enable decryption, install: "
-                    "pip3 install --break-system-packages pysnmp pyasn1 cryptography"
+                    "pip3 install --break-system-packages pysnmp 'pyasn1>=0.6.5' cryptography"
                 )
                 return True
 
@@ -795,7 +795,7 @@ class ServiceInitializer:
             )
             logger.info(
                 "  To enable decryption, install: "
-                "pip3 install --break-system-packages pysnmp pyasn1 cryptography"
+                "pip3 install --break-system-packages pysnmp 'pyasn1>=0.6.5' cryptography"
             )
         except Exception as e:
             logger.warning(f"Failed to initialize SNMPv3 decryption: {e}")

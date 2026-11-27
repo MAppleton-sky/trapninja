@@ -1,7 +1,7 @@
 # TrapNinja Documentation Index
 
 **Last Updated**: 2026-11-16
-**TrapNinja Version**: 0.13.0 (Beta)
+**TrapNinja Version**: 0.13.1 (Beta)
 
 Current application references live here. Root README/contributor guidance,
 the historical development changelog, and the separate TrapDojo design documents
@@ -22,6 +22,7 @@ in the separate automation repository; design targets are not runtime guarantees
 | [USER_GUIDE.md](USER_GUIDE.md) | Primary user guide with modern CLI syntax | ✅ Current |
 | [CLI.md](CLI.md) | Complete CLI reference for all commands | ✅ Current |
 | [INSTALL.md](INSTALL.md) | Installation and deployment guide | ✅ Current |
+| [CONTAINER.md](CONTAINER.md) | OCI image and Podman deployment on RHEL 8.10 | ✅ Current |
 | [CONFIG.md](CONFIG.md) | Configuration file reference | ✅ Current |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Problem diagnosis guide | ✅ Current |
 

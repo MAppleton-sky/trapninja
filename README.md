@@ -34,6 +34,14 @@ deploys the application and configuration, and manages the systemd service.
 Do not install production dependencies manually with `pip`.
 See [docs/INSTALL.md](docs/INSTALL.md) for prerequisites and verification.
 
+## Container Deployment
+
+The repository includes an OCI `Containerfile` and a rootful Podman Quadlet
+for RHEL 8.10. Build and runtime requirements, including host kernel headers,
+host networking, and the optional eBPF capability, are documented in
+[docs/CONTAINER.md](docs/CONTAINER.md). Concourse and Harbor publishing are
+handled outside this repository.
+
 ## Repository Structure
 
 ```
@@ -227,7 +235,7 @@ Default HA timeout plus failover delay is about 5 seconds, not sub-3 seconds.
 
 ## Version
 
-Current version is read from `src/VERSION` (currently 0.13.0 Beta).
+Current version is read from `src/VERSION` (currently 0.13.1 Beta).
 
 See [dev/CHANGELOG.md](dev/CHANGELOG.md) for version history.
 

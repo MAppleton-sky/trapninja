@@ -39,7 +39,7 @@ def check_dependencies():
         print(f"  ✓ pyasn1: {pyasn1.__version__ if hasattr(pyasn1, '__version__') else 'installed'}")
     except ImportError as e:
         print(f"  ✗ pyasn1: NOT INSTALLED - {e}")
-        print("    Install with: pip3 install --break-system-packages pyasn1")
+        print("    Install with: pip3 install --break-system-packages 'pyasn1>=0.6.5'")
         return False
     
     # Check cryptography

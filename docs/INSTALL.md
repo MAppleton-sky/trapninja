@@ -4,6 +4,9 @@ This guide covers production deployment on RHEL 8.10 and development or recovery
 installation on compatible systems. **Production deployment is performed by the
 Ansible playbook; do not manually `pip install` into the system Python.**
 
+For the OCI image and rootful Podman deployment path, see
+[CONTAINER.md](CONTAINER.md).
+
 ## Production Deployment (Ansible)
 
 Run the wrapper from the `gnoa-network-assurance-automation-ansible` checkout:
@@ -207,7 +210,7 @@ pip3.12 install --break-system-packages scapy
 pip3.12 install --break-system-packages redis
 
 # Optional - SNMPv3 decryption
-pip3.12 install --break-system-packages pysnmp pyasn1 cryptography pycryptodome
+pip3.12 install --break-system-packages pysnmp 'pyasn1>=0.6.5' cryptography pycryptodome
 ```
 
 #### Air-Gapped Installation (No Internet)
@@ -227,7 +230,7 @@ python3.12 -m build --wheel
 mkdir -p /tmp/trapninja-offline
 cp dist/*.whl /tmp/trapninja-offline/
 pip3.12 download -d /tmp/trapninja-offline \
-    scapy redis pysnmp pyasn1 cryptography pycryptodome
+    scapy redis pysnmp 'pyasn1>=0.6.5' cryptography pycryptodome
 
 # Create tarball
 cd /tmp
@@ -255,7 +258,7 @@ pip3.12 download -d /tmp/trapninja-packages \
     scapy \
     redis \
     pysnmp \
-    pyasn1 \
+    'pyasn1>=0.6.5' \
     cryptography \
     pycryptodome
 
@@ -271,7 +274,7 @@ On the air-gapped system:
 tar xzvf trapninja-packages.tar.gz
 pip3.12 install --break-system-packages --no-index \
     --find-links=/path/to/trapninja-packages/ \
-    scapy redis pysnmp pyasn1 cryptography pycryptodome
+    scapy redis pysnmp 'pyasn1>=0.6.5' cryptography pycryptodome
 ```
 
 ### 4. Verify Installation
@@ -341,7 +344,7 @@ python3.12 -O trapninja.py config validate
 | redis (Python) | Trap caching backend | `pip3.12 install --break-system-packages redis` |
 | redis-server | Redis daemon | `dnf install redis` |
 | pysnmp | SNMPv3 decryption | `pip3.12 install --break-system-packages pysnmp` |
-| pyasn1 | ASN.1 parsing for SNMP | `pip3.12 install --break-system-packages pyasn1` |
+| pyasn1 | ASN.1 parsing for SNMP | `pip3.12 install --break-system-packages 'pyasn1>=0.6.5'` |
 | cryptography | Credential encryption | `pip3.12 install --break-system-packages cryptography` |
 | pycryptodome | SNMPv3 AES/DES decryption | `pip3.12 install --break-system-packages pycryptodome` |
 | bcc/python3-bcc | eBPF acceleration | `dnf install bcc python3-bcc`; confirm the bindings support Python 3.12 |
@@ -423,7 +426,7 @@ For development environments only:
 ```bash
 # Update Python packages
 pip3.12 install --break-system-packages --upgrade \
-    scapy redis pysnmp pyasn1 cryptography
+    scapy redis pysnmp 'pyasn1>=0.6.5' cryptography
 
 # Restart service
 sudo systemctl restart trapninja

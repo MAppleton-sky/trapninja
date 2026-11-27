@@ -22,7 +22,7 @@ trapninja metrics show
 
 ## Legacy Flat-Flag Compatibility
 
-The current v0.13.0 implementation retains hidden legacy flat-flag parsing for
+The current v0.13.1 implementation retains hidden legacy flat-flag parsing for
 existing automation. Do not add new legacy flags or expand the compatibility
 layer without an explicit migration need; new commands and documentation use
 the hierarchical subcommand interface.

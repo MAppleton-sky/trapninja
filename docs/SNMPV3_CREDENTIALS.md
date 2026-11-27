@@ -1,6 +1,6 @@
 # TrapNinja SNMPv3 Credentials Guide
 
-**Version 0.13.0 (Beta)**
+**Version 0.13.1 (Beta)**
 
 Complete guide to managing SNMPv3 user credentials for trap decryption.
 

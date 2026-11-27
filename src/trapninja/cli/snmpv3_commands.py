@@ -180,7 +180,7 @@ def check_decryption_dependencies() -> bool:
         print("✗ Error: SNMPv3 decryption module not available")
         print(f"  Details: {decryption_error}")
         print("\nPlease install required dependencies:")
-        print("  pip3 install --break-system-packages pysnmp pyasn1")
+        print("  pip3 install --break-system-packages pysnmp 'pyasn1>=0.6.5'")
         return False
     
     return True

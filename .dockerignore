@@ -1,0 +1,15 @@
+**
+!Containerfile
+!src
+!src/VERSION
+!src/trapninja
+!src/trapninja/**
+!dev
+!dev/packages
+!dev/packages/rhel8.10-py312
+!dev/packages/rhel8.10-py312/*.whl
+!dev/packages/rhel8.10-py312/requirements.lock
+!dev/packages/rhel8.10-py312/SHA256SUMS
+!dev/packages/rhel8.10-py312/BUNDLE-INFO.txt
+**/__pycache__/
+**/*.py[cod]

@@ -53,7 +53,7 @@ try:
 except ImportError as e:
     logger.warning(f"pysnmp not available: {e}")
     logger.warning("SNMPv3 decryption will not be available")
-    logger.warning("Install with: pip3 install --break-system-packages pysnmp pyasn1")
+    logger.warning("Install with: pip3 install --break-system-packages pysnmp 'pyasn1>=0.6.5'")
 
 # Check for pycryptodome
 CRYPTO_AVAILABLE = False

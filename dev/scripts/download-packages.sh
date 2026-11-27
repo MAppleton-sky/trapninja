@@ -15,7 +15,7 @@
 #   tar xzvf trapninja-packages.tar.gz
 #   pip3.12 install --break-system-packages --no-index \
 #       --find-links=./trapninja-packages/ \
-#       scapy redis pysnmp pyasn1 cryptography
+#       scapy redis pysnmp pyasn1==0.6.5 cryptography
 # =============================================================================
 
 set -e
@@ -25,7 +25,7 @@ TARBALL="trapninja-packages.tar.gz"
 
 # Package lists
 REQUIRED_PACKAGES="scapy"
-OPTIONAL_PACKAGES="redis pysnmp pyasn1 cryptography"
+OPTIONAL_PACKAGES="redis pysnmp pyasn1==0.6.5 cryptography"
 ALL_PACKAGES="$REQUIRED_PACKAGES $OPTIONAL_PACKAGES"
 
 # Colors for output
@@ -75,7 +75,7 @@ if command -v docker &> /dev/null; then
                 scapy \
                 redis \
                 pysnmp \
-                pyasn1 \
+                pyasn1==0.6.5 \
                 cryptography
             
             echo 'Setting permissions...'
@@ -150,5 +150,5 @@ echo ""
 echo "  tar xzvf $TARBALL"
 echo "  pip3.12 install --break-system-packages --no-index \\"
 echo "      --find-links=./$DIRNAME/ \\"
-echo "      scapy redis pysnmp pyasn1 cryptography"
+echo "      scapy redis pysnmp pyasn1==0.6.5 cryptography"
 echo ""

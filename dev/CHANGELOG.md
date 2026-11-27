@@ -57,6 +57,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.13.1] - 2026-11-26
+
+### Fixed
+
+- Require `pyasn1` 0.6.5 or newer to address high-severity quadratic-complexity
+  denial-of-service vulnerabilities in BER/DER decoding (GHSA-2qm8-x737-gmw5,
+  GHSA-9m75-vc3g-4x39, GHSA-fm9c-5rcf-2q5p and GHSA-mm57-4v3p-rchx).
+- Pin the container base image by amd64 digest, exclude runtime configuration
+  from the build context and image, and use a versioned Quadlet image tag.
+
 ## [0.13.0] - 2026-11-19
 
 ### Added

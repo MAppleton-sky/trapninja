@@ -63,7 +63,7 @@ dependencies = [
 full = [
     "redis>=4.0.0",
     "pysnmp>=4.4.12",
-    "pyasn1>=0.4.8",
+    "pyasn1>=0.6.5",
     "cryptography>=3.4.0",
     "pycryptodome>=3.15.0",
 ]
@@ -71,7 +71,7 @@ full = [
 # SNMPv3 decryption support
 snmpv3 = [
     "pysnmp>=4.4.12",
-    "pyasn1>=0.4.8",
+    "pyasn1>=0.6.5",
     "cryptography>=3.4.0",
     "pycryptodome>=3.15.0",
 ]
