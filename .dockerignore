@@ -1,5 +1,5 @@
 **
-!Containerfile
+!Dockerfile
 !src
 !src/VERSION
 !src/trapninja

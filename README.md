@@ -36,7 +36,7 @@ See [docs/INSTALL.md](docs/INSTALL.md) for prerequisites and verification.
 
 ## Container Deployment
 
-The repository includes an OCI `Containerfile` and a rootful Podman Quadlet
+The repository includes an OCI `Dockerfile` and a rootful Podman Quadlet
 for RHEL 8.10. Build and runtime requirements, including host kernel headers,
 host networking, and the optional eBPF capability, are documented in
 [docs/CONTAINER.md](docs/CONTAINER.md). Concourse and Harbor publishing are

@@ -31,8 +31,12 @@ Build from the repository root so the Python wheelhouse is available in the
 context:
 
 ```bash
-podman build --file Containerfile --tag localhost/trapninja:0.13.1 .
+podman build --file Dockerfile --tag localhost/trapninja:0.13.1 .
 ```
+
+The file is named `Dockerfile` for compatibility with the shared Concourse
+build task. Podman supports this filename directly; the image remains
+OCI-compatible and does not require Docker to run.
 
 The build requires access to the pinned UBI 8 Python 3.12 image. Python
 dependencies are installed offline from the committed wheelhouse. No mutable
