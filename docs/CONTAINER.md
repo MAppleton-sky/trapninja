@@ -13,8 +13,12 @@ configuration are managed outside this repository.
 - The pinned Python runtime dependencies from
   `dev/packages/rhel8.10-py312/requirements.lock`, installed offline after
   checksum verification.
-- No extra RPM packages; the UBI base image is pinned by its amd64 manifest
-  digest.
+- UBI 8.10 from Sky's Docker Hub proxy, pinned by its amd64 manifest digest.
+- Python 3.12, pip and libpcap installed from the approved internal RHEL
+  BaseOS and AppStream repositories, with RPM signature and TLS verification.
+
+The OCI architecture name `linux/amd64` means Linux x86_64 on both Intel and
+AMD CPUs. It is the correct target for an x86_64 RHEL 8.10 host, not ARM.
 
 The host supplies BCC, its shared libraries, and the running kernel. The
 Quadlet mounts the host BCC Python package, shared-library directory, BCC
@@ -38,10 +42,26 @@ The file is named `Dockerfile` for compatibility with the shared Concourse
 build task. Podman supports this filename directly; the image remains
 OCI-compatible and does not require Docker to run.
 
-The build requires access to the pinned UBI 8 Python 3.12 image. Python
-dependencies are installed offline from the committed wheelhouse. No mutable
-RPM repository is used. Update the pinned base digest through a reviewed
-change after checking the new image and its advisories.
+The build requires authenticated access, where required, to
+`registry.cloud.sky/docker-hub/redhat/ubi8` and network access to both approved
+internal RPM repositories:
+
+- `https://up-0006424.bskyb.com/pulp/content/Sky/BBT/RHEL8_BBT_Composite/content/eus/rhel8/8.10/x86_64/baseos/os`
+- `https://up-0006424.bskyb.com/pulp/content/Sky/BBT/RHEL8_BBT_Composite/content/eus/rhel8/8.10/x86_64/appstream/os`
+
+The Dockerfile fixes DNF's `$releasever` to `8.10` and disables all other
+repositories for installation. These repositories must provide `python3.12`,
+`python3.12-pip`, `libpcap` and their dependencies, signed by Red Hat's trusted
+RPM keys. TLS verification remains enabled; any required internal CA or
+repository authentication must be supplied through the approved build
+environment, not by disabling verification or committing credentials.
+
+Python dependencies are installed offline from the committed wheelhouse.
+Neither the build nor the resulting container requires access to
+`registry.access.redhat.com`. Internal RPM repository contents can change, so
+the pinned base and wheelhouse alone do not make the entire build immutable;
+retain the built image by digest for deployment and rollback. Update the
+pinned base digest through a reviewed change after checking its advisories.
 
 The build checks the wheelhouse checksums and validates the foreground CLI
 entry point. BCC is host-provided, so the build does not import it or load an
