@@ -20,9 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Build the container from UBI 8.10 through Sky's Docker Hub proxy and install
-  Python 3.12, pip and libpcap using only approved internal RHEL repositories.
-  Keep the x86_64 base digest pinned and enforce RPM signature/TLS checks.
 - Audit current documentation against CLI parsers, command handlers, config
   consumers and exported metrics. Correct HA security/sync guidance, stale
   commands and API references, deployment paths and unsafe recovery examples.
