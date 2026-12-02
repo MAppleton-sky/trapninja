@@ -10,13 +10,10 @@ configuration are managed outside this repository.
 
 - TrapNinja application code from `src/trapninja/`; runtime configuration is
   supplied by the host and is not copied into the image.
-- The pinned Python runtime dependencies from
-  `dev/packages/rhel8.10-py312/requirements.lock`, installed offline after
-  checksum verification.
-- By default the Python wheels come from the checksum-verified offline
-  wheelhouse. Build with `--build-arg PIP_MODE=online` to install the same
-  pinned `requirements.lock` versions from the internet (or configured pip
-  index) instead.
+- The Python runtime dependencies, installed fresh from the package index at
+  build time using the ranges in `dev/requirements-rhel8-runtime.txt` (so each
+  build takes the newest compatible release). The resolved versions are
+  recorded in the image at `/opt/trapninja-requirements.freeze`.
 - One extra RPM, `libpcap` (installed with `dnf` at build time, so the build
   needs the UBI repositories): Scapy needs it to compile BPF capture filters.
   The UBI base image is pinned by its amd64 manifest digest.
@@ -32,8 +29,7 @@ runtime inputs and are not covered by the image's Python dependency checks.
 
 ## Build
 
-Build from the repository root so the Python wheelhouse is available in the
-context:
+Build from the repository root:
 
 ```bash
 podman build --file Dockerfile --tag localhost/trapninja:0.13.1 .
@@ -43,12 +39,14 @@ The file is named `Dockerfile` for compatibility with the shared Concourse
 build task. Podman supports this filename directly; the image remains
 OCI-compatible and does not require Docker to run.
 
-The build requires access to the pinned UBI 8 Python 3.12 image. Python
-dependencies are installed offline from the committed wheelhouse. No mutable
-RPM repository is used. Update the pinned base digest through a reviewed
+The build requires access to the pinned UBI 8 Python 3.12 image, the UBI RPM
+repositories (for `libpcap`) and PyPI or a mirror (`PIP_INDEX_URL`). Because
+Python versions are not pinned, builds on different days can differ; check
+`/opt/trapninja-requirements.freeze` and run the SNMPv3 tests before promoting
+an image. Update the pinned base digest through a reviewed
 change after checking the new image and its advisories.
 
-The build checks the wheelhouse checksums and validates the foreground CLI
+The build checks that the key libraries import and validates the foreground CLI
 entry point. BCC is host-provided, so the build does not import it or load an
 eBPF program; validate that integration on the target RHEL host.
 
@@ -79,11 +77,11 @@ image or by Podman itself.
 | Capture sessions directory | `/var/lib/trapninja/captures` (root-owned, mode `0700`) | Pcap files and metadata for `capture start/list/show/export` commands |
 | CLI wrapper | `/usr/local/bin/trapninja` | Runs CLI commands in the container via `podman exec` (see [CLI access](#cli-access)) |
 
-Not required on the host: Python 3.12, a virtualenv, `pip`, or the offline
-wheelhouse (all inside the image), Scapy and pysnmp (inside the image).
+Not required on the host: Python 3.12, a virtualenv, or `pip`
+(all inside the image), Scapy and pysnmp (inside the image).
 
 **Redis:** Optional and disabled by default. The Python `redis` client is not in
-the offline wheelhouse, so `cache` and `failover replay` commands are not usable
+the image requirements, so `cache` and `failover replay` commands are not usable
 in the image until that dependency and a Redis 5.0.3 server are added. See
 [CACHE.md](CACHE.md).
 

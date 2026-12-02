@@ -20,8 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Dockerfile `PIP_MODE=online` build argument to install the pinned Python
-  dependencies from the internet instead of the offline wheelhouse.
+- Container build now installs Python dependencies fresh from the package
+  index using `dev/requirements-rhel8-runtime.txt` instead of the committed
+  wheelhouse, and records the resolved versions in
+  `/opt/trapninja-requirements.freeze` inside the image.
 
 ### Fixed
 

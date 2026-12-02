@@ -10,20 +10,14 @@ RUN dnf install -y --setopt=install_weak_deps=0 libpcap \
     && rm -rf /var/cache/dnf \
     && ldconfig -p | grep -q 'libpcap\.so'
 
-# PIP_MODE=offline (default) installs the checksum-verified wheelhouse;
-# PIP_MODE=online installs the same pinned versions from the configured index
-# (PIP_INDEX_URL / proxy settings apply), e.g. --build-arg PIP_MODE=online.
-ARG PIP_MODE=offline
-COPY dev/packages/rhel8.10-py312/ /tmp/wheelhouse/
-RUN cd /tmp/wheelhouse \
-    && if [ "$PIP_MODE" = "online" ]; then \
-         python -m pip install --no-cache-dir -r requirements.lock; \
-       else \
-         sha256sum -c SHA256SUMS \
-         && python -m pip install --no-index --find-links=/tmp/wheelhouse \
-              -r requirements.lock; \
-       fi \
-    && rm -rf /tmp/wheelhouse \
+# Python dependencies are resolved fresh from the package index at build time
+# (PIP_INDEX_URL / proxy settings apply) using the version ranges in
+# dev/requirements-rhel8-runtime.txt; no wheels are stored in the repository.
+COPY dev/requirements-rhel8-runtime.txt /tmp/requirements.txt
+RUN python -m pip install --no-cache-dir --upgrade pip \
+    && python -m pip install --no-cache-dir -r /tmp/requirements.txt \
+    && python -m pip freeze > /opt/trapninja-requirements.freeze \
+    && rm -f /tmp/requirements.txt \
     && python -c "import scapy, pysnmp, pyasn1, cryptography; from Crypto.Cipher import AES"
 
 COPY src/trapninja/ /opt/trapninja/trapninja/
