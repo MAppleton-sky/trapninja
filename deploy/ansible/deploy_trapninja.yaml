@@ -1,0 +1,165 @@
+---
+# Deploys TrapNinja as a rootful Podman Quadlet. Modelled on deploy_vector.yaml
+# but uses a Quadlet (systemd-managed) instead of a compose file.
+#
+# Standalone: copy this file, templates/trapninja.container.j2 and a config
+# directory into the deployment repository. Run
+# trapninja-container-host-packages.yml first to install host prerequisites.
+#
+# Config source layout (per environment, like the vector TLS files):
+#   {{ inventory_dir }}/group_vars/trapninja/files/config/*.json
+# Secrets (e.g. HA shared secret, SNMPv3 credentials) belong in vault-encrypted
+# files; never commit them in plain text.
+#
+# Restarts are opt-in (trapninja_restart_service). serial: 1 ensures an HA
+# pair is never restarted at the same time: run secondary first.
+
+#- name: include
+#  import_playbook: trapninja-container-host-packages.yml
+
+- hosts: all
+  become: true
+  serial: 1
+  vars_files:
+    - vars/vault.yaml
+  vars:
+    trapninja_image: localhost/trapninja:0.13.1   # versioned tag or digest, never "latest"
+    trapninja_config_dir: /etc/trapninja
+    trapninja_log_dir: /var/log/trapninja
+    trapninja_captures_dir: /var/lib/trapninja/captures
+    trapninja_quadlet_dir: /etc/containers/systemd
+    trapninja_metrics_dir: /opt/metrics   # must match "directory" in metrics_config.json
+    # Capture sessions (trapninja capture ...) write here; must match
+    # "storage_root" in capture_sessions.json (shipped default below).
+    trapninja_captures_dir: /var/lib/trapninja/captures
+    # Extra `daemon foreground` options fixed at deploy time, e.g.
+    # "--shadow-mode" or "--mirror-mode --log-traps /var/log/trapninja/shadow_traps.log".
+    trapninja_daemon_args: ""
+    trapninja_cli_path: /usr/local/bin/trapninja
+    # Config is only seeded by default: files edited at runtime through the CLI
+    # (blocked/redirected IPs and OIDs, etc.) must not be overwritten on redeploy.
+    # Set true to force Ansible-managed content over runtime changes.
+    trapninja_config_force: false
+    trapninja_config_src: "{{ inventory_dir }}/group_vars/trapninja/files/config/"
+    trapninja_restart_service: false
+    trapninja_add_sys_admin: false   # only with host security owner approval
+    trapninja_mem_limit: ""          # e.g. 2g; empty means no limit
+  tasks:
+
+    - name: create config dir
+      ansible.builtin.file:
+        path: "{{ trapninja_config_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: create log dir
+      ansible.builtin.file:
+        path: "{{ trapninja_log_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: create metrics dir
+      ansible.builtin.file:
+        path: "{{ trapninja_metrics_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: create captures dir
+      ansible.builtin.file:
+        path: "{{ trapninja_captures_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: create captures dir
+      ansible.builtin.file:
+        path: "{{ trapninja_captures_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"   # the recorder rejects storage that is not owner-only
+
+    - name: require host tcpdump for capture sessions
+      ansible.builtin.stat:
+        path: /usr/sbin/tcpdump
+      register: trapninja_tcpdump
+      failed_when: not trapninja_tcpdump.stat.exists
+
+    - name: create quadlet dir
+      ansible.builtin.file:
+        path: "{{ trapninja_quadlet_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: deploy trapninja config
+      ansible.builtin.copy:
+        src: "{{ trapninja_config_src }}"
+        dest: "{{ trapninja_config_dir }}/"
+        directory_mode: "0750"
+        mode: "0600"
+        force: "{{ trapninja_config_force | bool }}"
+      register: trapninja_config
+
+    - name: install trapninja CLI wrapper
+      ansible.builtin.copy:
+        src: files/trapninja-cli
+        dest: "{{ trapninja_cli_path }}"
+        mode: "0755"
+
+    - name: deploy quadlet
+      ansible.builtin.template:
+        src: templates/trapninja.container.j2
+        dest: "{{ trapninja_quadlet_dir }}/trapninja.container"
+        mode: "0644"
+      register: trapninja_quadlet
+
+    - name: validate quadlet generates a unit
+      ansible.builtin.command: /usr/libexec/podman/quadlet -dryrun
+      register: trapninja_quadlet_check
+      changed_when: false
+      failed_when: trapninja_quadlet_check.rc != 0
+
+    - name: pull image if not present
+      ansible.builtin.shell: >-
+        podman image exists {{ trapninja_image | quote }} ||
+        podman pull {{ trapninja_image | quote }}
+      register: trapninja_pull
+      changed_when: "'Writing manifest' in trapninja_pull.stdout or 'Copying' in trapninja_pull.stderr"
+
+    - name: reload systemd to generate the service
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: trapninja_quadlet.changed
+
+    # Quadlet units cannot be enabled; the [Install] section applies at boot.
+    - name: ensure trapninja is running
+      ansible.builtin.systemd_service:
+        name: trapninja.service
+        state: started
+
+    - name: restart trapninja when inputs changed
+      ansible.builtin.systemd_service:
+        name: trapninja.service
+        state: restarted
+      when:
+        - trapninja_restart_service | bool
+        - trapninja_config.changed or trapninja_quadlet.changed
+
+    - name: wait for service to be active after restart
+      ansible.builtin.command: systemctl is-active trapninja.service
+      register: trapninja_active
+      until: trapninja_active.stdout == "active"
+      retries: 6
+      delay: 5
+      changed_when: false
+      when: trapninja_restart_service | bool
+
+    - name: post deploy reminder
+      ansible.builtin.debug:
+        msg:
+          - "Automatic restarts are disabled by default; set trapninja_restart_service=true to apply config/Quadlet changes."
+          - "Manual restart: systemctl restart trapninja.service"
+          - "For HA pairs, deploy the secondary first, confirm health, then the primary."
+        verbosity: 0
+      when: >
+        (trapninja_config.changed or trapninja_quadlet.changed) and
+        not (trapninja_restart_service | bool)

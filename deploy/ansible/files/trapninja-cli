@@ -1,0 +1,54 @@
+#!/bin/bash
+# Runs TrapNinja CLI commands inside the running trapninja container.
+# Install as /usr/local/bin/trapninja (mode 0755). Usage:
+#   trapninja stats summary
+#   trapninja filter block-ip 10.1.2.3
+set -euo pipefail
+
+container="${TRAPNINJA_CONTAINER:-trapninja}"
+unit="${TRAPNINJA_UNIT:-trapninja.service}"
+
+as_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        exec sudo "$@"
+    fi
+    exec "$@"
+}
+
+# The daemon is PID 1 of the container and is owned by systemd. Starting a
+# second daemon inside the container would duplicate forwarding, and stopping
+# PID 1 directly would end the container without a restart. Map lifecycle
+# commands to systemd instead.
+args=("$@")
+for ((i = 0; i < ${#args[@]} - 1; i++)); do
+    if [ "${args[i]}" != "daemon" ]; then
+        continue
+    fi
+    action="${args[i + 1]}"
+    extra=("${args[@]:i + 2}")
+    case "$action" in
+        start | stop | restart)
+            if [ "${#extra[@]}" -gt 0 ]; then
+                echo "trapninja: 'daemon $action' options are fixed at deploy time" >&2
+                echo "(set trapninja_daemon_args in the Ansible deployment)." >&2
+                exit 2
+            fi
+            as_root systemctl "$action" "$unit"
+            ;;
+        foreground)
+            echo "trapninja: 'daemon foreground' is the container's main process;" >&2
+            echo "use 'journalctl -u $unit -f' to follow it." >&2
+            exit 2
+            ;;
+    esac
+    break
+done
+
+# Allocate a TTY only for interactive use so pipes and scripts work.
+tty_flags=(-i)
+if [ -t 0 ] && [ -t 1 ]; then
+    tty_flags=(-it)
+fi
+
+# Rootful Podman: the container is owned by root.
+as_root podman exec "${tty_flags[@]}" "$container" python -m trapninja.main "$@"

@@ -1,0 +1,85 @@
+---
+# Installs the RHEL host packages required to run the TrapNinja container
+# under Podman/Quadlet. Standalone: copy into the deployment repository.
+# See docs/CONTAINER.md ("Host requirements") for the rationale.
+#
+# Packages come from the host's configured (e.g. internal/air-gapped) repos.
+# Usage:
+#   ansible-playbook -i <inventory> trapninja-container-host-packages.yml \
+#     -e target_hosts=trapninja_hosts
+- name: Install TrapNinja container host prerequisites
+  hosts: "{{ target_hosts | default('trapninja_hosts') }}"
+  become: true
+  gather_facts: true
+
+  vars:
+    trapninja_host_packages:
+      - podman              # 4.4+ required for Quadlet (RHEL 8.10 ships 4.9)
+      - bcc
+      - bcc-tools
+      - python3-bcc
+      - tcpdump             # bind-mounted into the container for `capture start`
+      - tcpdump             # Required for capture sessions
+    # BCC compiles eBPF programs against headers that must match the running kernel.
+    trapninja_kernel_packages:
+      - "kernel-devel-{{ ansible_facts.kernel }}"
+      - "kernel-headers-{{ ansible_facts.kernel }}"
+    trapninja_directories:
+      - { path: /etc/trapninja, mode: "0750" }
+      - { path: /var/log/trapninja, mode: "0750" }
+      - { path: /opt/metrics, mode: "0755" }
+      - { path: /var/lib/trapninja, mode: "0755" }
+      - { path: /var/lib/trapninja/captures, mode: "0700" }
+      - { path: /etc/containers/systemd, mode: "0755" }
+    # Paths bind-mounted into the container (see trapninja.container).
+    trapninja_required_paths:
+      - /usr/lib/python3.6/site-packages/bcc
+      - /usr/share/bcc
+      - /usr/sbin/tcpdump
+      - "/lib/modules/{{ ansible_facts.kernel }}/build"
+
+  pre_tasks:
+    - name: Require RHEL 8 or later on x86_64
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.os_family == "RedHat"
+          - ansible_facts.distribution_major_version | int >= 8
+          - ansible_facts.architecture == "x86_64"
+        fail_msg: "TrapNinja container host support targets RHEL 8+ on x86_64."
+
+  tasks:
+    - name: Install host packages
+      ansible.builtin.dnf:
+        name: "{{ trapninja_host_packages }}"
+        state: present
+
+    # A failure here usually means the repo lacks headers for the running
+    # kernel: update/reboot into a kernel with headers rather than mismatching.
+    - name: Install kernel headers matching the running kernel
+      ansible.builtin.dnf:
+        name: "{{ trapninja_kernel_packages }}"
+        state: present
+
+    - name: Create TrapNinja directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop: "{{ trapninja_directories }}"
+
+    - name: Check paths the container bind-mounts exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ trapninja_required_paths }}"
+      register: trapninja_path_checks
+
+    - name: Fail if a required bind-mount path is missing
+      ansible.builtin.assert:
+        that: item.stat.exists
+        fail_msg: "Missing {{ item.item }}; check BCC and kernel header packages match the running kernel."
+        quiet: true
+      loop: "{{ trapninja_path_checks.results }}"
+      loop_control:
+        label: "{{ item.item }}"
