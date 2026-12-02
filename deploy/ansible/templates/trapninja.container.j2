@@ -1,0 +1,45 @@
+[Unit]
+Description=TrapNinja SNMP trap forwarder
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image={{ trapninja_image }}
+ContainerName=trapninja
+Network=host
+Environment=TRAPNINJA_CONFIG=/etc/trapninja
+Environment=LD_LIBRARY_PATH=/opt/trapninja/host-lib64
+Volume={{ trapninja_config_dir }}:/etc/trapninja:rw,z
+Volume={{ trapninja_log_dir }}:/var/log/trapninja:rw,z
+Volume={{ trapninja_metrics_dir }}:/opt/metrics:rw,z
+Volume={{ trapninja_captures_dir }}:/var/lib/trapninja/captures:rw,z
+Volume=/usr/sbin/tcpdump:/opt/trapninja/host-bin/tcpdump:ro
+Volume=/usr/lib/python3.6/site-packages/bcc:/usr/lib/python3.6/site-packages/bcc:ro
+Volume=/usr/lib64:/opt/trapninja/host-lib64:ro
+Volume=/usr/share/bcc:/usr/share/bcc:ro
+Volume=/lib/modules:/lib/modules:ro
+Volume=/usr/src/kernels:/usr/src/kernels:ro
+Tmpfs=/run:rw,noexec,nosuid,size=16m
+Tmpfs=/tmp:rw,noexec,nosuid,size=64m
+ReadOnly=true
+DropCapability=all
+AddCapability=NET_RAW
+AddCapability=SETUID
+AddCapability=SETGID
+{% if trapninja_add_sys_admin | bool %}
+AddCapability=SYS_ADMIN
+{% endif %}
+NoNewPrivileges=true
+Exec=daemon foreground{% if trapninja_daemon_args %} {{ trapninja_daemon_args }}{% endif %}
+
+{% if trapninja_mem_limit %}
+PodmanArgs=--memory={{ trapninja_mem_limit }}
+{% endif %}
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

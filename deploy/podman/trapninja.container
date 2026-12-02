@@ -9,8 +9,11 @@ ContainerName=trapninja
 Network=host
 Environment=TRAPNINJA_CONFIG=/etc/trapninja
 Environment=LD_LIBRARY_PATH=/opt/trapninja/host-lib64
-Volume=/etc/trapninja:/etc/trapninja:ro,z
+Volume=/etc/trapninja:/etc/trapninja:rw,z
 Volume=/var/log/trapninja:/var/log/trapninja:rw,z
+Volume=/opt/metrics:/opt/metrics:rw,z
+Volume=/var/lib/trapninja/captures:/var/lib/trapninja/captures:rw,z
+Volume=/usr/sbin/tcpdump:/opt/trapninja/host-bin/tcpdump:ro
 Volume=/usr/lib/python3.6/site-packages/bcc:/usr/lib/python3.6/site-packages/bcc:ro
 Volume=/usr/lib64:/opt/trapninja/host-lib64:ro
 Volume=/usr/share/bcc:/usr/share/bcc:ro
@@ -21,7 +24,10 @@ Tmpfs=/tmp:rw,noexec,nosuid,size=64m
 ReadOnly=true
 DropCapability=all
 AddCapability=NET_RAW
+AddCapability=SETUID
+AddCapability=SETGID
 NoNewPrivileges=true
+Exec=daemon foreground
 
 [Service]
 Restart=on-failure
