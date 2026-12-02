@@ -13,6 +13,10 @@ configuration are managed outside this repository.
 - The pinned Python runtime dependencies from
   `dev/packages/rhel8.10-py312/requirements.lock`, installed offline after
   checksum verification.
+- By default the Python wheels come from the checksum-verified offline
+  wheelhouse. Build with `--build-arg PIP_MODE=online` to install the same
+  pinned `requirements.lock` versions from the internet (or configured pip
+  index) instead.
 - One extra RPM, `libpcap` (installed with `dnf` at build time, so the build
   needs the UBI repositories): Scapy needs it to compile BPF capture filters.
   The UBI base image is pinned by its amd64 manifest digest.

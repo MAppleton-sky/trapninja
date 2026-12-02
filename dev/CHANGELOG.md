@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Dockerfile `PIP_MODE=online` build argument to install the pinned Python
+  dependencies from the internet instead of the offline wheelhouse.
+
 ### Fixed
 
 - Container image now installs `libpcap`; without it Scapy could not compile

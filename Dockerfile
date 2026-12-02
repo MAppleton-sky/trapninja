@@ -10,11 +10,19 @@ RUN dnf install -y --setopt=install_weak_deps=0 libpcap \
     && rm -rf /var/cache/dnf \
     && ldconfig -p | grep -q 'libpcap\.so'
 
+# PIP_MODE=offline (default) installs the checksum-verified wheelhouse;
+# PIP_MODE=online installs the same pinned versions from the configured index
+# (PIP_INDEX_URL / proxy settings apply), e.g. --build-arg PIP_MODE=online.
+ARG PIP_MODE=offline
 COPY dev/packages/rhel8.10-py312/ /tmp/wheelhouse/
 RUN cd /tmp/wheelhouse \
-    && sha256sum -c SHA256SUMS \
-    && python -m pip install --no-index --find-links=/tmp/wheelhouse \
-        -r requirements.lock \
+    && if [ "$PIP_MODE" = "online" ]; then \
+         python -m pip install --no-cache-dir -r requirements.lock; \
+       else \
+         sha256sum -c SHA256SUMS \
+         && python -m pip install --no-index --find-links=/tmp/wheelhouse \
+              -r requirements.lock; \
+       fi \
     && rm -rf /tmp/wheelhouse \
     && python -c "import scapy, pysnmp, pyasn1, cryptography; from Crypto.Cipher import AES"
 
