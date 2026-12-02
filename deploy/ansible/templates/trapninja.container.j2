@@ -14,7 +14,6 @@ Volume={{ trapninja_log_dir }}:/var/log/trapninja:rw,z
 Volume={{ trapninja_metrics_dir }}:/opt/metrics:rw,z
 Volume={{ trapninja_captures_dir }}:/var/lib/trapninja/captures:rw,z
 Volume=/usr/sbin/tcpdump:/usr/sbin/tcpdump:ro
-Volume={{ trapninja_captures_dir }}:/var/lib/trapninja/captures:rw,z
 Volume=/usr/lib/python3.6/site-packages/bcc:/usr/lib/python3.6/site-packages/bcc:ro
 Volume=/usr/lib64:/opt/trapninja/host-lib64:ro
 Volume=/usr/share/bcc:/usr/share/bcc:ro
@@ -25,15 +24,12 @@ Tmpfs=/tmp:rw,noexec,nosuid,size=64m
 ReadOnly=true
 DropCapability=all
 AddCapability=NET_RAW
-# tcpdump (capture sessions) drops from root to its "tcpdump" account
 AddCapability=SETUID
 AddCapability=SETGID
 {% if trapninja_add_sys_admin | bool %}
 AddCapability=SYS_ADMIN
 {% endif %}
 NoNewPrivileges=true
-Exec=daemon foreground{% if trapninja_daemon_args %} {{ trapninja_daemon_args }}{% endif %}
-
 {% if trapninja_mem_limit %}
 PodmanArgs=--memory={{ trapninja_mem_limit }}
 {% endif %}

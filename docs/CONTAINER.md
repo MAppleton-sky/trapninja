@@ -53,6 +53,41 @@ does not cover the BCC libraries, kernel or kernel headers bind-mounted from
 the host; scan and patch those host packages through the RHEL host-management
 process as well. This repository does not bundle an image scanner or pipeline.
 
+## Host requirements
+
+The image is self-contained for Python and its dependencies, but the RHEL
+host VM must still provide the following. Nothing here is installed by the
+image or by Podman itself.
+
+| Requirement | Package / source | Why it is needed on the host |
+|---|---|---|
+| Podman 4.4+ (RHEL 8.10 ships 4.9) | `podman` | Runs the container and provides the Quadlet generator that turns `.container` files into systemd units |
+| systemd | base OS | Manages the generated `trapninja.service` (start order, restart, journald logging) |
+| BCC Python bindings | `python3-bcc` | Bind-mounted read-only into the container for eBPF capture |
+| BCC tools and data | `bcc`, `bcc-tools` (provides `/usr/share/bcc`) | Bind-mounted read-only; also useful for diagnostics |
+| Kernel headers for the running kernel | `kernel-devel-$(uname -r)`, `kernel-headers-$(uname -r)` | BCC compiles eBPF programs against them at runtime; they must match `uname -r` exactly |
+| Host shared libraries | base OS `/usr/lib64` (includes BCC's `libbcc`) | Bind-mounted read-only at `/opt/trapninja/host-lib64` |
+| Packet capture utility | `tcpdump` (with `-Q in` support) | Required for `trapninja capture start` sessions |
+| Host configuration | `/etc/trapninja/` | Supplied by the operator; never baked into the image. Mounted read-write so CLI changes persist |
+| Log directory | `/var/log/trapninja/` | Persistent logs |
+| Metrics directory | `/opt/metrics/` | Prometheus `.prom` and JSON output; read by the host's metrics collector |
+| Capture sessions directory | `/var/lib/trapninja/captures` | Pcap files and metadata for `capture start/list/show/export` commands |
+| CLI wrapper | `/usr/local/bin/trapninja` | Runs CLI commands in the container via `podman exec` (see [CLI access](#cli-access)) |
+
+Not required on the host: Python 3.12, a virtualenv, `pip`, or the offline
+wheelhouse (all inside the image), Scapy and pysnmp (inside the image).
+
+**Redis:** Optional. Disabled by default; cache/replay commands require Redis
+configured and running. When enabled, see [CACHE.md](CACHE.md) for connection
+and failover replay settings.
+
+Host ports to allow (adjust to your configuration):
+
+| Port | Protocol | Purpose |
+|---|---|---|
+| 162 (or your configured listen ports) | UDP | Inbound SNMP traps |
+| 60006 (`ha_config.json` `listen_port`) | TCP | HA peer heartbeat/sync, only when HA is enabled; restrict to the peer's address |
+
 ## Host preparation
 
 1. Install Podman, BCC and the matching RHEL kernel development packages.
@@ -75,24 +110,46 @@ process as well. This repository does not bundle an image scanner or pipeline.
 
    ```bash
    sudo install -d -m 0750 /etc/trapninja /var/log/trapninja
+   sudo install -d -m 0755 /opt/metrics
    git archive HEAD src/config | sudo tar -x -C /etc/trapninja --strip-components=2
    sudo chmod 0750 /etc/trapninja
    sudo chmod 0600 /etc/trapninja/*.json
    ```
+
+   Set `"directory": "/opt/metrics"` in `/etc/trapninja/metrics_config.json`;
+   the shipped default points at `/var/log/trapninja/metrics`. The directory
+   must be one of the mounted writable paths (`/opt/metrics` or
+   `/var/log/trapninja`); any other path is on the read-only root filesystem
+   and metric writes will fail.
 
    Review every copied configuration file before enabling the service. Store
    credentials and secrets only in the protected host configuration directory;
    never add them to the image or repository.
 3. Keep `capture_mode` set to `auto` to try eBPF first and use Scapy capture
    when eBPF cannot be initialized. Configure `interface` explicitly for
-   production.
+   production. For capture sessions (`trapninja capture start`), `tcpdump`
+   must be installed on the host.
 
-## Run with Podman
+## Run with Podman (Quadlet)
+
+Quadlet is Podman's systemd-native way to run containers: you drop a
+declarative `.container` file into a systemd search path and Podman's
+generator creates a matching `.service` unit on `daemon-reload`. It replaces
+the older `podman generate systemd` approach, which is deprecated. It needs
+no `podman run` wrapper scripts, and the container is managed with ordinary
+`systemctl` and `journalctl`.
+
+The shipped example is
+[deploy/podman/trapninja.container](../deploy/podman/trapninja.container).
+Rootful Quadlets live in `/etc/containers/systemd/` (rootless ones use
+`~/.config/containers/systemd/`; rootless is not suitable here, see
+[Runtime notes](#runtime-notes)).
 
 Host networking lets TrapNinja see the host interfaces and avoids Docker-style
 port publishing. The container needs `NET_RAW` for packet capture. The Quadlet
 below starts with that capability only, drops all other capabilities, uses a
-read-only root filesystem, and provides writable runtime and log paths.
+read-only root filesystem, and provides writable configuration, log and
+metrics paths.
 
 On RHEL 8 kernels, loading eBPF programs may additionally require
 `SYS_ADMIN`. This is a broad capability: enable it only after the host security
@@ -124,21 +181,165 @@ value to the versioned or digest-qualified image reference managed by your
 deployment process. Avoid mutable tags such as `latest`.
 Changes to the Quadlet require `systemctl daemon-reload` and a service restart.
 
+Quadlet-generated units cannot be `systemctl enable`d; the `[Install]` section
+of the `.container` file is applied automatically, so the service starts at
+boot once the file is installed and `daemon-reload` has run. To check the
+generated unit or catch syntax errors:
+
+```bash
+/usr/libexec/podman/quadlet -dryrun
+```
+
+### Quadlet key reference
+
+| Key | Value | Purpose |
+|---|---|---|
+| `Image=` | `localhost/trapninja:0.13.1` | Versioned image; use a digest for production |
+| `Network=host` | | See host interfaces and ports directly |
+| `Volume=/etc/trapninja:...:rw,z` | | Config; writable so CLI changes persist; `z` relabels for SELinux |
+| `Volume=/var/log/trapninja:...:rw,z` | | Logs persist on the host |
+| `Volume=/opt/metrics:...:rw,z` | | Prometheus `.prom`/JSON metrics for the host collector |
+| `Volume=/var/lib/trapninja/captures:...:rw,z` | | Capture session pcap files and metadata |
+| `Volume=` BCC / `/lib/modules` / `/usr/src/kernels` | read-only | Host-provided eBPF toolchain |
+| `ReadOnly=true`, `Tmpfs=` | | Immutable root filesystem; writable `/run` and `/tmp` only |
+| `DropCapability=all`, `AddCapability=NET_RAW` | | Least privilege for packet capture |
+| `NoNewPrivileges=true` | | Blocks privilege escalation |
+| `[Service] Restart=on-failure` | | systemd restarts the container on crash |
+
+## Operations
+
+```bash
+sudo systemctl restart trapninja.service      # apply config or Quadlet changes
+sudo systemctl stop trapninja.service
+sudo journalctl -u trapninja.service -f       # container stdout/stderr
+trapninja --help                              # CLI wrapper, see below
+sudo podman ps --filter name=trapninja
+tail -f /var/log/trapninja/*.log              # application logs on the host
+```
+
+### CLI access
+
+The host has no TrapNinja or Python 3.12 install, and the daemon's control
+socket (`/tmp/trapninja_control.sock`) is inside the container. Use the
+wrapper [trapninja-cli](../deploy/ansible/files/trapninja-cli), installed as
+`/usr/local/bin/trapninja` (the Ansible deployment playbook does this):
+
+```bash
+sudo install -m 0755 deploy/ansible/files/trapninja-cli /usr/local/bin/trapninja
+trapninja stats summary
+```
+
+It runs `podman exec trapninja python -m trapninja.main "$@"`, so the full
+hierarchical command set in [CLI.md](CLI.md) is available, uses `sudo` when
+not run as root, and only allocates a TTY for interactive use so it works in
+scripts and pipes. Set `TRAPNINJA_CONTAINER` to use a different container name.
+
+### Runtime changes (block / redirect)
+
+`/etc/trapninja` is mounted read-write, so CLI changes such as blocking or
+redirecting IPs and OIDs are written to the host's JSON files and survive
+restarts and image upgrades. The daemon reloads these files, so changes take
+effect within about 60 seconds without a restart:
+
+```bash
+trapninja filter block-ip 10.1.2.3
+trapninja filter redirect-ip 10.0.0.1 --tag security
+```
+
+See [CLI.md](CLI.md) for the full filter command set (including OIDs).
+
+### Capture sessions
+
+Capture commands require `tcpdump` on the host and writable capture storage
+mounted into the container:
+
+```bash
+# Start a 4-hour capture session on eth0 from specific sources
+trapninja capture start --name my-session --source 192.0.2.10 \
+  --source 198.51.100.0/28 --interface eth0 --ports 162,1162 --duration 4h
+
+# List active and completed sessions
+trapninja capture list
+
+# Check status
+trapninja capture status <session-id>
+
+# Stop an active session
+trapninja capture stop <session-id>
+
+# Show summary and frame counts
+trapninja capture show <session-id>
+
+# Export to a portable archive
+trapninja capture export <session-id> --output /path/to/scenario.tar
+
+# Prune and delete expired sessions
+trapninja capture prune
+trapninja capture prune --apply --yes
+```
+
+See [TRAP_CAPTURE.md](TRAP_CAPTURE.md) for complete capture documentation.
+
+### Runtime changes
+
+Consequences of writable mounts:
+
+- A compromised container process can alter its own configuration, logs, and
+  capture data; this is the trade-off for live operator changes. The root
+  filesystem stays read-only and all capabilities except `NET_RAW` are dropped.
+- Ansible must not overwrite runtime-managed files. The deployment playbook
+  only seeds missing config files (`trapninja_config_force: false`); set it
+  to `true` deliberately to reset files to the repository versions.
+- In an HA pair, runtime changes apply to the node they were run on unless
+  config sync is configured; see [CONFIG_SYNC.md](CONFIG_SYNC.md).
+
+### Upgrade and rollback
+
+1. Build or pull the new versioned image on the host.
+2. Edit `Image=` in `/etc/containers/systemd/trapninja.container`.
+3. `sudo systemctl daemon-reload && sudo systemctl restart trapninja.service`.
+4. Verify with `journalctl` and the status/stats commands.
+5. To roll back, restore the previous `Image=` value and repeat step 3.
+
+When running an HA pair, upgrade the secondary first, confirm it is healthy,
+then fail over and upgrade the primary. Do not restart both nodes together.
+
+### SELinux
+
+Keep SELinux enforcing. The `:z` volume option relabels `/etc/trapninja` and
+`/var/log/trapninja` so the container can use them; do not apply `:z` to the
+BCC, `/lib/modules` or `/usr/src/kernels` mounts, because relabelling system
+directories is unsafe. If eBPF loading is denied, inspect with
+`sudo ausearch -m avc -ts recent` and raise a reviewed policy change rather
+than setting SELinux to permissive.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Service not generated | `daemon-reload` was run; the file ends in `.container`; run the Quadlet dry-run above |
+| `Unit trapninja.service not found` | File is not in `/etc/containers/systemd/` |
+| Falls back to Scapy | `uname -r` matches installed `kernel-devel`; BCC paths exist; consider whether `SYS_ADMIN` is approved |
+| Permission denied on config/logs | SELinux label (`ls -Z`); the `:z` option; directory ownership and mode |
+| No traps received | Host firewall allows UDP 162; `interface` and bind address are correct; `capture_mode` |
+| HA peer unreachable | TCP `listen_port` open between nodes; shared secret length (32+ bytes) matches |
+
 ## Runtime notes
 
 - The Quadlet uses rootful Podman because raw packet capture and eBPF require
   host-level networking and capabilities. The service does not use
   `--privileged`.
-- Host configuration is mounted read-only at `/etc/trapninja`; logs and
-  Prometheus textfile metrics persist under `/var/log/trapninja`. The PID and
-  runtime-version files live in the container's temporary `/run`.
+- Host configuration is mounted read-write at `/etc/trapninja`; logs persist
+  under `/var/log/trapninja`, metrics under `/opt/metrics`, and capture
+  session data under `/var/lib/trapninja/captures`. The PID and runtime-version
+  files live in the container's temporary `/run`.
 - The host's `/lib/modules` and `/usr/src/kernels` mounts are read-only and
   required for BCC's kernel-header discovery.
 - With host networking, firewall policy and configured bind addresses apply
   to the host network namespace. Review [SECURITY.md](SECURITY.md) before
   exposing listeners.
-- Redis remains disabled for this deployment profile. The container does not
-  start Redis or enable cache behavior.
+- Redis remains optional. See [CACHE.md](CACHE.md) for cache and replay
+  configuration when enabled.
 - Validate eBPF operation and throughput on RHEL 8.10. A successful image build
   does not prove that the running kernel, SELinux policy, capabilities, headers
   or selected interface permit eBPF attachment.

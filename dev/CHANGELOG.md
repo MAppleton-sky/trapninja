@@ -18,6 +18,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Full container deployment support for all CLI commands and features,
+  including `trapninja capture start` sessions, HA, replay and cache operations.
+  Ansible playbooks for host prerequisites, container deployment and CLI wrapper.
+- Container Dockerfile creates tcpdump user (uid/gid 72) to support host-mounted
+  tcpdump binary with privilege drops for capture sessions.
+- Capture sessions directory `/var/lib/trapninja/captures` mounted read-write
+  in Quadlet; `capture_sessions.json` defaults already ship in `src/config`.
+
+### Changed
+
+- HA port defaults: all HA configurations updated from 8162 to 60006 for
+  primary/secondary heartbeat, messaging and config sync.
+- Expand container documentation: required RHEL host packages and ports,
+  capture session requirements, Quadlet usage and key reference, operations,
+  upgrade/rollback, SELinux and troubleshooting.
+- Quadlet template now accepts `trapninja_captures_dir` deployment variable
+  for capture storage location.
+- Container host packages playbook now includes `tcpdump` installation.
+
 ### Fixed
 
 - Audit current documentation against CLI parsers, command handlers, config
@@ -29,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificate paths; update role-example deployment paths and subcommands.
 - Complete capture/cache examples and ship metrics/diagnostics files using
   existing runtime defaults. Preserve existing deployment-specific values.
+- Correct CONTAINER.md port reference: documented HA port now matches
+  configured default (60006).
 - Label legacy stats/sync and shadow/capture compatibility settings that are
   not read by daemon startup; document the limits without changing runtime wiring.
 

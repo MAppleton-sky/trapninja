@@ -18,7 +18,12 @@ ENV PYTHONPATH=/opt/trapninja \
     PYTHONDONTWRITEBYTECODE=1 \
     TRAPNINJA_CONFIG=/etc/trapninja
 
-RUN install -d -m 0750 /etc/trapninja /var/log/trapninja \
+# The host-mounted RHEL tcpdump (used by `capture start`) drops privileges to
+# the "tcpdump" account (uid/gid 72 on RHEL), which the UBI image lacks.
+RUN groupadd -r -g 72 tcpdump \
+    && useradd -r -u 72 -g 72 -d / -s /sbin/nologin tcpdump \
+    && install -d -m 0750 /etc/trapninja /var/log/trapninja \
+    && install -d -m 0700 /var/lib/trapninja /var/lib/trapninja/captures \
     && python -m trapninja.main daemon foreground --help >/dev/null
 
 ENTRYPOINT ["python", "-m", "trapninja.main"]
