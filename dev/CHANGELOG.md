@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Container image now installs `libpcap`; without it Scapy could not compile
+  BPF filters and the packet sniffer failed with "libpcap is not available".
+
 ### Added
 
 - Full container deployment support for all CLI commands and features,
@@ -38,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Quadlet template now accepts `trapninja_captures_dir` deployment variable
   for capture storage location.
 - Container host packages playbook now includes `tcpdump` installation.
+- Container: add `SETUID`/`SETGID` capabilities and the host `tcpdump` bind
+  mount for capture sessions; the CLI wrapper maps `daemon start|stop|restart`
+  to systemd, and daemon mode flags are set at deploy time through
+  `trapninja_daemon_args` (Quadlet `Exec=`).
 
 ### Fixed
 

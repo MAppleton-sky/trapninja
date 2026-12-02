@@ -13,7 +13,7 @@ Volume={{ trapninja_config_dir }}:/etc/trapninja:rw,z
 Volume={{ trapninja_log_dir }}:/var/log/trapninja:rw,z
 Volume={{ trapninja_metrics_dir }}:/opt/metrics:rw,z
 Volume={{ trapninja_captures_dir }}:/var/lib/trapninja/captures:rw,z
-Volume=/usr/sbin/tcpdump:/usr/sbin/tcpdump:ro
+Volume=/usr/sbin/tcpdump:/opt/trapninja/host-bin/tcpdump:ro
 Volume=/usr/lib/python3.6/site-packages/bcc:/usr/lib/python3.6/site-packages/bcc:ro
 Volume=/usr/lib64:/opt/trapninja/host-lib64:ro
 Volume=/usr/share/bcc:/usr/share/bcc:ro
@@ -30,6 +30,8 @@ AddCapability=SETGID
 AddCapability=SYS_ADMIN
 {% endif %}
 NoNewPrivileges=true
+Exec=daemon foreground{% if trapninja_daemon_args %} {{ trapninja_daemon_args }}{% endif %}
+
 {% if trapninja_mem_limit %}
 PodmanArgs=--memory={{ trapninja_mem_limit }}
 {% endif %}

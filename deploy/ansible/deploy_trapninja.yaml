@@ -26,7 +26,6 @@
     trapninja_image: localhost/trapninja:0.13.1   # versioned tag or digest, never "latest"
     trapninja_config_dir: /etc/trapninja
     trapninja_log_dir: /var/log/trapninja
-    trapninja_captures_dir: /var/lib/trapninja/captures
     trapninja_quadlet_dir: /etc/containers/systemd
     trapninja_metrics_dir: /opt/metrics   # must match "directory" in metrics_config.json
     # Capture sessions (trapninja capture ...) write here; must match
@@ -63,12 +62,6 @@
         path: "{{ trapninja_metrics_dir }}"
         state: directory
         mode: "0755"
-
-    - name: create captures dir
-      ansible.builtin.file:
-        path: "{{ trapninja_captures_dir }}"
-        state: directory
-        mode: "0750"
 
     - name: create captures dir
       ansible.builtin.file:

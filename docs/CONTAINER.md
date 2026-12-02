@@ -13,8 +13,9 @@ configuration are managed outside this repository.
 - The pinned Python runtime dependencies from
   `dev/packages/rhel8.10-py312/requirements.lock`, installed offline after
   checksum verification.
-- No extra RPM packages; the UBI base image is pinned by its amd64 manifest
-  digest.
+- One extra RPM, `libpcap` (installed with `dnf` at build time, so the build
+  needs the UBI repositories): Scapy needs it to compile BPF capture filters.
+  The UBI base image is pinned by its amd64 manifest digest.
 
 The host supplies BCC, its shared libraries, and the running kernel. The
 Quadlet mounts the host BCC Python package, shared-library directory, BCC
@@ -67,19 +68,20 @@ image or by Podman itself.
 | BCC tools and data | `bcc`, `bcc-tools` (provides `/usr/share/bcc`) | Bind-mounted read-only; also useful for diagnostics |
 | Kernel headers for the running kernel | `kernel-devel-$(uname -r)`, `kernel-headers-$(uname -r)` | BCC compiles eBPF programs against them at runtime; they must match `uname -r` exactly |
 | Host shared libraries | base OS `/usr/lib64` (includes BCC's `libbcc`) | Bind-mounted read-only at `/opt/trapninja/host-lib64` |
-| Packet capture utility | `tcpdump` (with `-Q in` support) | Required for `trapninja capture start` sessions |
+| Packet capture utility | `tcpdump` (with `-Q in` support) | Host binary bind-mounted read-only at `/opt/trapninja/host-bin/tcpdump`; an image wrapper at `/usr/sbin/tcpdump` runs it with the host `/usr/lib64` libraries (the recorder starts tcpdump with a minimal environment) |
 | Host configuration | `/etc/trapninja/` | Supplied by the operator; never baked into the image. Mounted read-write so CLI changes persist |
 | Log directory | `/var/log/trapninja/` | Persistent logs |
 | Metrics directory | `/opt/metrics/` | Prometheus `.prom` and JSON output; read by the host's metrics collector |
-| Capture sessions directory | `/var/lib/trapninja/captures` | Pcap files and metadata for `capture start/list/show/export` commands |
+| Capture sessions directory | `/var/lib/trapninja/captures` (root-owned, mode `0700`) | Pcap files and metadata for `capture start/list/show/export` commands |
 | CLI wrapper | `/usr/local/bin/trapninja` | Runs CLI commands in the container via `podman exec` (see [CLI access](#cli-access)) |
 
 Not required on the host: Python 3.12, a virtualenv, `pip`, or the offline
 wheelhouse (all inside the image), Scapy and pysnmp (inside the image).
 
-**Redis:** Optional. Disabled by default; cache/replay commands require Redis
-configured and running. When enabled, see [CACHE.md](CACHE.md) for connection
-and failover replay settings.
+**Redis:** Optional and disabled by default. The Python `redis` client is not in
+the offline wheelhouse, so `cache` and `failover replay` commands are not usable
+in the image until that dependency and a Redis 5.0.3 server are added. See
+[CACHE.md](CACHE.md).
 
 Host ports to allow (adjust to your configuration):
 
@@ -95,7 +97,7 @@ Host ports to allow (adjust to your configuration):
    running kernel and the listed BCC paths exist:
 
    ```bash
-   sudo dnf install -y podman bcc bcc-tools python3-bcc \
+   sudo dnf install -y podman bcc bcc-tools python3-bcc tcpdump \
      kernel-devel-$(uname -r) kernel-headers-$(uname -r)
    test -d /usr/lib/python3.6/site-packages/bcc
    test -d /usr/share/bcc
@@ -202,7 +204,9 @@ generated unit or catch syntax errors:
 | `Volume=/var/lib/trapninja/captures:...:rw,z` | | Capture session pcap files and metadata |
 | `Volume=` BCC / `/lib/modules` / `/usr/src/kernels` | read-only | Host-provided eBPF toolchain |
 | `ReadOnly=true`, `Tmpfs=` | | Immutable root filesystem; writable `/run` and `/tmp` only |
-| `DropCapability=all`, `AddCapability=NET_RAW` | | Least privilege for packet capture |
+| `DropCapability=all`, `AddCapability=NET_RAW/SETUID/SETGID` | | Packet capture; `SETUID`/`SETGID` let the host `tcpdump` drop to its `tcpdump` account (uid/gid 72, created in the image) |
+| `Volume=/usr/sbin/tcpdump:/opt/trapninja/host-bin/tcpdump:ro` | | Host `tcpdump` for `capture start` (run via the image wrapper) |
+| `Exec=` (Ansible `trapninja_daemon_args`) | | Daemon flags such as `--shadow-mode`/`--mirror-mode`, fixed at deploy time |
 | `NoNewPrivileges=true` | | Blocks privilege escalation |
 | `[Service] Restart=on-failure` | | systemd restarts the container on crash |
 
@@ -233,6 +237,14 @@ It runs `podman exec trapninja python -m trapninja.main "$@"`, so the full
 hierarchical command set in [CLI.md](CLI.md) is available, uses `sudo` when
 not run as root, and only allocates a TTY for interactive use so it works in
 scripts and pipes. Set `TRAPNINJA_CONTAINER` to use a different container name.
+
+The daemon is the container's main process, owned by systemd, so lifecycle
+commands differ: `daemon start|stop|restart` (without options) are mapped to
+`systemctl start|stop|restart trapninja.service`; options such as
+`--shadow-mode`, `--mirror-mode` or `--capture-mode` are rejected and must be
+set with `trapninja_daemon_args` in the Ansible deployment, then restart;
+`daemon foreground` is refused. `capture start` holds the `podman exec` session;
+run `capture stop` from another terminal.
 
 ### Runtime changes (block / redirect)
 
@@ -286,7 +298,8 @@ Consequences of writable mounts:
 
 - A compromised container process can alter its own configuration, logs, and
   capture data; this is the trade-off for live operator changes. The root
-  filesystem stays read-only and all capabilities except `NET_RAW` are dropped.
+  filesystem stays read-only and all capabilities except `NET_RAW`, `SETUID` and
+  `SETGID` are dropped.
 - Ansible must not overwrite runtime-managed files. The deployment playbook
   only seeds missing config files (`trapninja_config_force: false`); set it
   to `true` deliberately to reset files to the repository versions.

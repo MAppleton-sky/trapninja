@@ -19,7 +19,6 @@
       - bcc-tools
       - python3-bcc
       - tcpdump             # bind-mounted into the container for `capture start`
-      - tcpdump             # Required for capture sessions
     # BCC compiles eBPF programs against headers that must match the running kernel.
     trapninja_kernel_packages:
       - "kernel-devel-{{ ansible_facts.kernel }}"
