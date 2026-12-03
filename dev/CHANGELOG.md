@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Container host prerequisite checks follow symlinks so a dangling
+  `/lib/modules/<running-kernel>/build` link fails validation instead of
+  passing merely because the link exists.
+- Container Quadlets include the host LLVM 17 library subdirectory in
+  `LD_LIBRARY_PATH`, allowing RHEL 8.10 BCC to find `libclang-cpp.so.17`
+  and `libLLVM-17.so` through the existing read-only host library mount.
 - Container image now installs `libpcap`; without it Scapy could not compile
   BPF filters and the packet sniffer failed with "libpcap is not available".
 

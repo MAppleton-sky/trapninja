@@ -8,7 +8,7 @@ Image=localhost/trapninja:0.13.1
 ContainerName=trapninja
 Network=host
 Environment=TRAPNINJA_CONFIG=/etc/trapninja
-Environment=LD_LIBRARY_PATH=/opt/trapninja/host-lib64
+Environment=LD_LIBRARY_PATH=/opt/trapninja/host-lib64:/opt/trapninja/host-lib64/llvm17/lib
 Volume=/etc/trapninja:/etc/trapninja:rw,z
 Volume=/var/log/trapninja:/var/log/trapninja:rw,z
 Volume=/opt/metrics:/opt/metrics:rw,z

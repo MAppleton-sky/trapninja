@@ -71,13 +71,14 @@
     - name: Check paths the container bind-mounts exist
       ansible.builtin.stat:
         path: "{{ item }}"
+        follow: true
       loop: "{{ trapninja_required_paths }}"
       register: trapninja_path_checks
 
     - name: Fail if a required bind-mount path is missing
       ansible.builtin.assert:
         that: item.stat.exists
-        fail_msg: "Missing {{ item.item }}; check BCC and kernel header packages match the running kernel."
+        fail_msg: "Missing {{ item.item }} or its symlink target; install BCC and kernel-devel matching the running kernel ({{ ansible_facts.kernel }})."
         quiet: true
       loop: "{{ trapninja_path_checks.results }}"
       loop_control:

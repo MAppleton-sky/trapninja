@@ -69,7 +69,7 @@ image or by Podman itself.
 | BCC Python bindings | `python3-bcc` | Bind-mounted read-only into the container for eBPF capture |
 | BCC tools and data | `bcc`, `bcc-tools` (provides `/usr/share/bcc`) | Bind-mounted read-only; also useful for diagnostics |
 | Kernel headers for the running kernel | `kernel-devel-$(uname -r)`, `kernel-headers-$(uname -r)` | BCC compiles eBPF programs against them at runtime; they must match `uname -r` exactly |
-| Host shared libraries | base OS `/usr/lib64` (includes BCC's `libbcc`) | Bind-mounted read-only at `/opt/trapninja/host-lib64` |
+| Host shared libraries | base OS `/usr/lib64` (includes BCC's `libbcc` and LLVM 17 libraries under `llvm17/lib`) | Bind-mounted read-only at `/opt/trapninja/host-lib64`; `LD_LIBRARY_PATH` includes both the mount root and its `llvm17/lib` subdirectory |
 | Packet capture utility | `tcpdump` (with `-Q in` support) | Host binary bind-mounted read-only at `/opt/trapninja/host-bin/tcpdump`; an image wrapper at `/usr/sbin/tcpdump` runs it with the host `/usr/lib64` libraries (the recorder starts tcpdump with a minimal environment) |
 | Host configuration | `/etc/trapninja/` | Supplied by the operator; never baked into the image. Mounted read-write so CLI changes persist |
 | Log directory | `/var/log/trapninja/` | Persistent logs |
@@ -335,6 +335,8 @@ than setting SELinux to permissive.
 | Service not generated | `daemon-reload` was run; the file ends in `.container`; run the Quadlet dry-run above |
 | `Unit trapninja.service not found` | File is not in `/etc/containers/systemd/` |
 | Falls back to Scapy | `uname -r` matches installed `kernel-devel`; BCC paths exist; consider whether `SYS_ADMIN` is approved |
+| BCC cannot find `libclang-cpp.so.17` | On RHEL 8.10, verify `/usr/lib64/llvm17/lib/libclang-cpp.so.17` and `libLLVM-17.so` exist on the host. The Quadlet's `LD_LIBRARY_PATH` must include `/opt/trapninja/host-lib64/llvm17/lib`; redeploy the Quadlet, reload systemd and restart the service. No image rebuild is needed for this search-path change |
+| BCC cannot find kernel headers or reports `chdir(.../build)` failure | Install `kernel-devel-$(uname -r)` on the host. Verify `test -d /lib/modules/$(uname -r)/build` succeeds on both host and container, including the symlink target under `/usr/src/kernels`. BCC may attempt `modprobe` as a fallback; adding it to the container does not fix a missing development tree |
 | Permission denied on config/logs | SELinux label (`ls -Z`); the `:z` option; directory ownership and mode |
 | No traps received | Host firewall allows UDP 162; `interface` and bind address are correct; `capture_mode` |
 | HA peer unreachable | TCP `listen_port` open between nodes; shared secret length (32+ bytes) matches |
