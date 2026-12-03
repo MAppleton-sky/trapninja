@@ -136,7 +136,7 @@ The original BPF filter `udp port 162` matched both:
 - Incoming traps (dport=162) ✓
 - Our forwarded traps (dport=162) ✗ Also matched!
 
-**Solution**: TrapNinja 0.5.1+ (updated in 0.13.3) captures inbound packets only, so its own forwards are never re-captured:
+**Solution**: TrapNinja 0.5.1+ (updated in 0.13.4) captures inbound packets only, so its own forwards are never re-captured:
 
 ```
 BPF Filter: "inbound and (udp dst port 162)"

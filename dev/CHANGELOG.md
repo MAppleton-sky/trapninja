@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.13.4] - 2026-12-03
+
+### Fixed
+
+- eBPF kernel socket filter dropped every packet on little-endian hosts: it
+  applied `htons()`/`ntohs()` to `load_half()` results, which `BPF_LD_ABS`
+  already returns in host byte order. The EtherType check failed and the
+  destination port was byte-swapped, so no traps reached userspace once the
+  filter was attached to the capture socket in 0.13.2.
+
 ## [0.13.3] - 2026-12-03
 
 ### Fixed

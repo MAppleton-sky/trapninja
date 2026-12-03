@@ -235,7 +235,7 @@ Default HA timeout plus failover delay is about 5 seconds, not sub-3 seconds.
 
 ## Version
 
-Current version is read from `src/VERSION` (currently 0.13.3 Beta).
+Current version is read from `src/VERSION` (currently 0.13.4 Beta).
 
 See [dev/CHANGELOG.md](dev/CHANGELOG.md) for version history.
 

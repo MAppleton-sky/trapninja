@@ -171,8 +171,10 @@ int packet_filter(struct __sk_buff *skb) {
     // These work on all kernel versions unlike direct packet access
     
     // Check EtherType at offset 12 (2 bytes)
+    // load_half/load_byte use BPF_LD_ABS, which already returns host byte order,
+    // so values are compared without htons()/ntohs().
     u16 eth_proto = load_half(skb, offsetof(struct ethhdr, h_proto));
-    if (eth_proto != htons(ETH_P_IP))
+    if (eth_proto != ETH_P_IP)
         return 0;
     
     // Check IP protocol at offset 14 (ethernet) + 9 (protocol field in IP header)
@@ -200,7 +202,6 @@ int packet_filter(struct __sk_buff *skb) {
 
     // Get UDP destination port at offset: ethernet + IP header + 2 (dest port offset in UDP)
     u16 dport = load_half(skb, ETH_HLEN + ip_hlen + offsetof(struct udphdr, dest));
-    dport = ntohs(dport);
     
     // Check if destination port matches our filter
     u8 *found = ports.lookup(&dport);

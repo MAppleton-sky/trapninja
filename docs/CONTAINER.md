@@ -32,7 +32,7 @@ runtime inputs and are not covered by the image's Python dependency checks.
 Build from the repository root:
 
 ```bash
-podman build --file Dockerfile --tag localhost/trapninja:0.13.3 .
+podman build --file Dockerfile --tag localhost/trapninja:0.13.4 .
 ```
 
 The file is named `Dockerfile` for compatibility with the shared Concourse
@@ -204,7 +204,7 @@ generated unit or catch syntax errors:
 
 | Key | Value | Purpose |
 |---|---|---|
-| `Image=` | `localhost/trapninja:0.13.3` | Versioned image; use a digest for production |
+| `Image=` | `localhost/trapninja:0.13.4` | Versioned image; use a digest for production |
 | `Network=host` | | See host interfaces and ports directly |
 | `Volume=/etc/trapninja:...:rw,z` | | Config; writable so CLI changes persist; `z` relabels for SELinux |
 | `Volume=/var/log/trapninja:...:rw,z` | | Logs persist on the host |

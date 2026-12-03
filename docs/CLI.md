@@ -930,5 +930,5 @@ config_manager.invalidate_cache()
 
 ---
 
-**TrapNinja Version**: 0.13.3
+**TrapNinja Version**: 0.13.4
 **Python Compatibility**: 3.12+
