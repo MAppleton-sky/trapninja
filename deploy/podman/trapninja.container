@@ -4,7 +4,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Container]
-Image=localhost/trapninja:0.13.1
+Image=localhost/trapninja:0.13.2
 ContainerName=trapninja
 Network=host
 Environment=TRAPNINJA_CONFIG=/etc/trapninja

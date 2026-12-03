@@ -23,7 +23,7 @@
   vars_files:
     - vars/vault.yaml
   vars:
-    trapninja_image: localhost/trapninja:0.13.1   # versioned tag or digest, never "latest"
+    trapninja_image: localhost/trapninja:0.13.2   # versioned tag or digest, never "latest"
     trapninja_config_dir: /etc/trapninja
     trapninja_log_dir: /var/log/trapninja
     trapninja_quadlet_dir: /etc/containers/systemd
