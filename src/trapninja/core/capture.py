@@ -255,9 +255,15 @@ def try_ebpf_capture(handles: 'SubsystemHandles') -> bool:
             from ..network import set_ebpf_mode
             set_ebpf_mode(True)
             
-            logger.info(
-                "Packet capture started successfully with eBPF acceleration"
-            )
+            if getattr(capture_instance, "kernel_filter_attached", False):
+                logger.info(
+                    "Packet capture started successfully with eBPF kernel filter"
+                )
+            else:
+                logger.warning(
+                    "Packet capture started on raw socket WITHOUT kernel "
+                    "filtering (eBPF filter not attached)"
+                )
             logger.info(">>> CAPTURE ACTIVE - Now receiving packets <<<")
             return True
         else:

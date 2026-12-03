@@ -173,6 +173,8 @@ class TestActiveRawSocketLifecycle:
         capture.raw_socket = None
         capture.interface = "any"
         capture.capture_thread = None
+        capture._bpf_fn = None
+        capture.kernel_filter_attached = False
 
         with patch('trapninja.ebpf.socket', mock_socket_module), \
              patch('trapninja.ebpf.threading.Thread') as mock_thread_cls:

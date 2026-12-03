@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- eBPF capture now attaches the socket filter to the AF_PACKET socket that
+  packets are read from. Previously the filter was attached to a separate,
+  never-read socket, so the kernel did no filtering and Python received every
+  IP packet. Only monitored UDP ports (and non-first fragments) now reach
+  userspace; the receive buffer is raised to 16 MB (capped by
+  `net.core.rmem_max`).
+- Removed the `perf_submit` BPF program (it never carried payloads and is
+  rejected by the RHEL 8 4.18 verifier) and its event/poll threads.
+- Port changes pushed through `update_ebpf_config()` now update the kernel
+  filter's ports map instead of being ignored.
+- Capture logs state "WITHOUT kernel filtering" when the filter is not
+  attached, instead of claiming eBPF acceleration.
 - Quadlet template adds `Ulimit=memlock=-1:-1` alongside the optional `SYS_ADMIN`
   capability so eBPF maps can be created on RHEL 8 (`could not open bpf map:
   ports, error: Operation not permitted`).

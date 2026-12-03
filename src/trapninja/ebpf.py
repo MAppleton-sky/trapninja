@@ -29,6 +29,16 @@ from .core.constants import FORWARD_SOURCE_PORT
 SOL_PACKET = getattr(socket, 'SOL_PACKET', 263)
 PACKET_STATISTICS = 6
 
+# setsockopt(SOL_SOCKET, SO_ATTACH_BPF) attaches a loaded eBPF socket filter.
+SO_ATTACH_BPF = getattr(socket, 'SO_ATTACH_BPF', 50)
+
+# Requested AF_PACKET receive buffer; the kernel caps it at net.core.rmem_max.
+CAPTURE_RCVBUF_BYTES = 16 * 1024 * 1024
+
+# The capture instance that owns the kernel filter, so port changes can be
+# pushed into the filter's ports map (see update_ebpf_config()).
+_active_capture = None
+
 # Get logger instance
 logger = logging.getLogger("trapninja")
 
@@ -140,75 +150,10 @@ except Exception as e:
     EBPF_IMPORT_ERROR = f"BCC import error: {e}"
     logger.warning(f"Unexpected BCC import error: {e}")
 
-# Define extremely minimal BPF program - avoiding all complex features
-# This version uses perf_submit which requires specific program types
-MINIMAL_BPF_PROGRAM = """
-#include <uapi/linux/bpf.h>
-#include <uapi/linux/if_ether.h>
-#include <uapi/linux/ip.h>
-#include <uapi/linux/udp.h>
-#include <uapi/linux/in.h> 
-
-// Simple data structure with minimal fields
-struct event_t {
-    u32 src_ip;
-    u16 dst_port;
-    u32 size;
-};
-
-BPF_PERF_OUTPUT(events);
-
-// Very basic port table - just use one port for simplicity
-BPF_HASH(ports, u16, u8, 16);
-
-int packet_filter(struct __sk_buff *skb) {
-    u8 *cursor = 0;
-
-    // Parse headers
-    struct ethhdr *eth = cursor_advance(cursor, sizeof(*eth));
-    if (eth->h_proto != htons(ETH_P_IP))
-        return 0;
-
-    struct iphdr *ip = cursor_advance(cursor, sizeof(*ip));
-    if (ip->protocol != IPPROTO_UDP)
-        return 0;
-
-    // Check for non-first IP fragments (fragment offset > 0).
-    // Non-first fragments have no UDP header - do not attempt port check.
-    // Pass a fragment event to userspace so Python reassembly can handle it.
-    u16 frag_off = ntohs(ip->frag_off);
-    if (frag_off & 0x1FFF) {
-        struct event_t frag_event = {};
-        frag_event.src_ip = ip->saddr;
-        frag_event.dst_port = 0;
-        frag_event.size = 0;
-        events.perf_submit(skb, &frag_event, sizeof(frag_event));
-        return 0;
-    }
-
-    struct udphdr *udp = cursor_advance(cursor, sizeof(*udp));
-
-    // Check port
-    u16 dport = ntohs(udp->dest);
-    u8 *found = ports.lookup(&dport);
-    if (!found)
-        return 0;
-
-    // Bare minimum event data
-    struct event_t event = {};
-    event.src_ip = ip->saddr;
-    event.dst_port = dport;
-    event.size = ntohs(ip->tot_len) - sizeof(*ip) - sizeof(*udp);
-
-    // Submit event
-    events.perf_submit(skb, &event, sizeof(event));
-
-    return 0;
-}
-"""
-
-# Simpler socket filter that just filters packets (no perf events)
-# Uses classic BPF load functions compatible with SOCKET_FILTER type
+# Kernel socket filter attached to the capture socket. Only UDP packets for the
+# monitored ports (and non-first IP fragments) are delivered to userspace.
+# Uses load_half/load_byte, which the verifier accepts on RHEL 8 (4.18) kernels
+# where direct packet access via cursor_advance is rejected.
 SIMPLE_SOCKET_FILTER = """
 #include <uapi/linux/bpf.h>
 #include <uapi/linux/if_ether.h>
@@ -271,32 +216,10 @@ packet_queue = None
 # Stop event for graceful shutdown
 stop_event = None
 
-# Cumulative count of samples the kernel reported as lost from the perf buffer.
-# Incremented by _ebpf_lost_cb; read by get_ebpf_lost_samples() for metrics.
-# Incremented with the GIL held (Python int += is atomic under CPython) —
-# no explicit lock needed for the same reason QueueStats uses bare integers.
+# Retained for the metrics API. The perf-buffer side channel was removed
+# (it never carried packet data), so this stays 0; the data-path drop counter
+# is get_ebpf_raw_socket_drops().
 _ebpf_lost_samples: int = 0
-
-
-def _ebpf_lost_cb(lost_count: int) -> None:
-    """
-    BCC perf-buffer lost-sample callback.
-
-    Called by BCC when the kernel reports that `lost_count` samples were
-    dropped from the perf buffer before userspace could consume them. This
-    counts lost notifications on the perf-buffer side channel used for
-    filtering/counting (see _process_event()) — it does NOT mean the
-    corresponding packet was lost from packet_queue, since the raw
-    AF_PACKET socket in _raw_capture_loop() captures independently of this
-    channel. For the actual data-path drop counter, see
-    get_ebpf_raw_socket_drops().
-    """
-    global _ebpf_lost_samples
-    _ebpf_lost_samples += lost_count
-    logger.warning(
-        f"eBPF perf buffer: {lost_count} sample(s) lost "
-        f"(total lost: {_ebpf_lost_samples})"
-    )
 
 
 def get_ebpf_lost_samples() -> int:
@@ -374,6 +297,9 @@ class MinimalTrapCapture:
         self.interface = interface
         self.listen_ports = listen_ports
         self.bpf = None
+        self._bpf_fn = None
+        # True only when the loaded filter is attached to self.raw_socket
+        self.kernel_filter_attached = False
 
         # Fragment reassembly buffer (None = reassembly disabled)
         self.fragment_buffer = fragment_buffer
@@ -389,40 +315,31 @@ class MinimalTrapCapture:
 
         logger.debug(f"MinimalTrapCapture initialized with interface={interface}, ports={listen_ports}")
 
-    def _create_raw_socket(self, interface):
-        """
-        Create a raw socket for eBPF attachment.
-        
-        Args:
-            interface: Network interface name (empty string for all)
-            
-        Returns:
-            Socket file descriptor or None on failure
-        """
-        try:
-            sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003))
-            if interface:
-                sock.bind((interface, 0))
-            return sock.fileno()
-        except Exception as e:
-            logger.debug(f"Failed to create raw socket: {e}")
-            return None
-
     def _init_raw_capture(self):
         """
-        Initialize raw packet capture as fallback if eBPF fails
+        Create the AF_PACKET capture socket, attach the kernel filter when one
+        is loaded, and start the capture thread.
 
         Returns:
             bool: True if successful, False otherwise
         """
         try:
-            # Create a raw socket to capture packets
             self.raw_socket = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800))
-
-            # Set to non-blocking
             self.raw_socket.setblocking(0)
 
-            # Bind to interface if specified
+            # Attach before bind so the filter is in place as early as possible.
+            self.kernel_filter_attached = self._attach_kernel_filter(self.raw_socket)
+
+            try:
+                self.raw_socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, CAPTURE_RCVBUF_BYTES)
+            except OSError as e:
+                logger.warning(f"Could not set capture receive buffer: {e}")
+            logger.info(
+                "Capture socket receive buffer: "
+                f"{self.raw_socket.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)} bytes "
+                "(raise net.core.rmem_max for bursts)"
+            )
+
             if self.interface != "any" and self.interface != "all":
                 self.raw_socket.bind((self.interface, 0))
 
@@ -432,7 +349,6 @@ class MinimalTrapCapture:
 
             logger.info(f"Raw packet capture initialized on interface {self.interface}")
 
-            # Start capture thread
             self.capture_thread = threading.Thread(target=self._raw_capture_loop, daemon=True)
             self.capture_thread.start()
 
@@ -611,326 +527,129 @@ class MinimalTrapCapture:
 
     def _init_bpf_program(self):
         """
-        Initialize and load the BPF program
+        Compile and load the kernel socket filter.
+
+        The filter is attached to the capture socket by _init_raw_capture(),
+        so loading here only produces the program handle (self._bpf_fn).
 
         Returns:
-            bool: True if successful, False otherwise
+            bool: True if the filter program is loaded and ready to attach.
         """
-        # Check if BPF is available
         if BPF is None:
             logger.warning("BPF class not available, cannot initialize eBPF")
             if EBPF_IMPORT_ERROR:
                 logger.debug(f"BPF import error: {EBPF_IMPORT_ERROR}")
             return False
-        
-        # Try programs in order: complex (with perf) then simple (filter only)
-        programs_to_try = [
-            ("complex (perf_submit)", MINIMAL_BPF_PROGRAM, True),
-            ("simple (filter only)", SIMPLE_SOCKET_FILTER, False),
-        ]
-        
-        for prog_name, prog_text, uses_perf in programs_to_try:
-            logger.info(f"Trying {prog_name} BPF program...")
-            
-            result = self._try_load_bpf_program(prog_text, uses_perf)
-            if result:
-                return True
-            
-            logger.info(f"{prog_name} BPF program failed, trying next...")
-        
-        logger.warning("All BPF programs failed to load")
+
+        if self._try_load_bpf_program(SIMPLE_SOCKET_FILTER):
+            return True
+
+        logger.warning("BPF socket filter failed to load")
         return False
-    
-    def _try_load_bpf_program(self, program_text, uses_perf):
+
+    def _try_load_bpf_program(self, program_text):
         """
-        Try to load a specific BPF program.
-        
+        Compile the filter, populate the ports map and load it as a SOCKET_FILTER.
+
         Args:
             program_text: BPF C program source
-            uses_perf: Whether program uses perf events
-            
+
         Returns:
             bool: True if successful
         """
         try:
-            logger.debug("Attempting to load eBPF program...")
-
-            # Load BPF program
             self.bpf = BPF(text=program_text)
             logger.info("BPF program compiled successfully")
 
-            # Set up ports table
             ports_table = self.bpf.get_table("ports")
-
-            # Add our listen ports to the hash table
             for port in self.listen_ports:
                 if isinstance(port, int) and 1 <= port <= 65535:
-                    logger.debug(f"Adding port {port} to eBPF hash table")
                     ports_table[ct.c_uint16(port)] = ct.c_uint8(1)
-
             logger.info(f"Monitoring ports added to eBPF hash table: {self.listen_ports}")
-            
-            # Store whether this program uses perf
-            self._uses_perf = uses_perf
 
-            # Attach to interface - use packet filter function
-            function_name = "packet_filter"
-
-            try:
-                # Determine interface
-                if self.interface == "any" or self.interface == "all":
-                    logger.info("Attaching eBPF filter to all interfaces")
-                    iface = ""
-                else:
-                    logger.info(f"Attaching eBPF filter to interface: {self.interface}")
-                    iface = self.interface
-                
-                # Log available BPF program types for diagnostics
-                prog_types = [attr for attr in dir(BPF) if attr.isupper() and not attr.startswith('_')]
-                logger.info(f"Available BPF constants: {prog_types[:10]}...")  # First 10
-                
-                # Get the function object (required for newer BCC versions)
-                # Try multiple methods for compatibility across BCC versions
-                fn = None
-                
-                # Method 1: Try load_func with SOCKET_FILTER
-                socket_filter_type = getattr(BPF, 'SOCKET_FILTER', None)
-                if socket_filter_type is not None:
-                    try:
-                        fn = self.bpf.load_func(function_name, socket_filter_type)
-                        logger.info(f"Loaded BPF function using load_func(SOCKET_FILTER={socket_filter_type})")
-                    except Exception as e:
-                        logger.info(f"load_func(SOCKET_FILTER) failed: {e}")
-                        fn = None
-                
-                # Method 1b: Try load_func with SCHED_CLS (might work better with perf_submit)
-                if fn is None:
-                    sched_cls_type = getattr(BPF, 'SCHED_CLS', None)
-                    if sched_cls_type is not None:
-                        try:
-                            fn = self.bpf.load_func(function_name, sched_cls_type)
-                            logger.info(f"Loaded BPF function using load_func(SCHED_CLS={sched_cls_type})")
-                        except Exception as e:
-                            logger.info(f"load_func(SCHED_CLS) failed: {e}")
-                            fn = None
-                
-                # Method 2: Try accessing function directly from bpf object
-                if fn is None:
-                    try:
-                        fn = self.bpf[function_name]
-                        if fn is not None:
-                            logger.info(f"Loaded BPF function using bpf[name] accessor, type={type(fn)}")
-                        else:
-                            logger.info("bpf[name] accessor returned None")
-                            fn = None
-                    except (KeyError, TypeError) as e:
-                        logger.info(f"bpf[name] accessor failed: {e}")
-                        fn = None
-                
-                # Method 2b: Try function attribute access
-                if fn is None:
-                    try:
-                        if hasattr(self.bpf, 'funcs'):
-                            logger.info(f"Available funcs: {list(self.bpf.funcs.keys()) if hasattr(self.bpf.funcs, 'keys') else self.bpf.funcs}")
-                            if function_name in self.bpf.funcs:
-                                fn = self.bpf.funcs[function_name]
-                                logger.info(f"Got function from bpf.funcs, type={type(fn)}")
-                    except Exception as e:
-                        logger.info(f"bpf.funcs access failed: {e}")
-                
-                # Log what we got
-                if fn is not None:
-                    logger.info(f"BPF function obtained: type={type(fn).__name__}, has fd={hasattr(fn, 'fd')}")
-                else:
-                    logger.warning("Could not obtain BPF function object")
-                
-                # Try different attachment methods based on what we have
-                attached = False
-                
-                # Method A: Use function object with BPF.attach_raw_socket as class method
-                if fn is not None and not attached:
-                    try:
-                        sock_fd = BPF.attach_raw_socket(fn, iface)
-                        if sock_fd is not None:
-                            attached = True
-                            logger.info(f"Attached using BPF.attach_raw_socket(fn, iface), sock_fd={sock_fd}")
-                    except Exception as e:
-                        logger.info(f"BPF.attach_raw_socket class method failed: {e}")
-                
-                # Method B: Use function object with instance method
-                if fn is not None and not attached:
-                    try:
-                        sock_fd = self.bpf.attach_raw_socket(fn, iface)
-                        if sock_fd is not None:
-                            attached = True
-                            logger.info(f"Attached using self.bpf.attach_raw_socket(fn, iface), sock_fd={sock_fd}")
-                    except Exception as e:
-                        logger.info(f"Instance attach_raw_socket with fn failed: {e}")
-                
-                # Method C: Try string-based attach (older API)
-                if not attached:
-                    try:
-                        sock_fd = self.bpf.attach_raw_socket(function_name, iface)
-                        if sock_fd is not None:
-                            attached = True
-                            logger.info(f"Attached using string function name, sock_fd={sock_fd}")
-                    except Exception as e:
-                        logger.info(f"String-based attach_raw_socket failed: {e}")
-                
-                # Method D: Try creating socket and using setsockopt
-                if not attached and fn is not None and hasattr(fn, 'fd'):
-                    try:
-                        import socket as sock_module
-                        raw_sock = sock_module.socket(sock_module.AF_PACKET, sock_module.SOCK_RAW, sock_module.htons(0x0003))
-                        if iface:
-                            raw_sock.bind((iface, 0))
-                        
-                        SO_ATTACH_BPF = 50
-                        raw_sock.setsockopt(sock_module.SOL_SOCKET, SO_ATTACH_BPF, fn.fd)
-                        attached = True
-                        self._ebpf_socket = raw_sock
-                        logger.info(f"Attached using SO_ATTACH_BPF setsockopt, fn.fd={fn.fd}")
-                    except Exception as e:
-                        logger.info(f"Manual socket attachment failed: {e}")
-                
-                if attached:
-                    logger.info("eBPF filter attached successfully")
-                    return True
-                else:
-                    logger.warning("All eBPF attachment methods failed - will use raw capture fallback")
-                    return False
-                    
-            except Exception as e:
-                logger.error(f"Unexpected error during eBPF attachment: {e}")
-                import traceback
-                logger.debug(traceback.format_exc())
+            self._bpf_fn = self.bpf.load_func("packet_filter", BPF.SOCKET_FILTER)
+            if not hasattr(self._bpf_fn, 'fd'):
+                logger.warning("BPF function has no file descriptor; cannot attach")
+                self._bpf_fn = None
                 return False
-
+            logger.info(f"Loaded BPF socket filter, fd={self._bpf_fn.fd}")
+            return True
         except Exception as e:
             logger.error(f"Error initializing BPF program: {e}")
+            self._bpf_fn = None
             return False
 
-    def _process_event(self, cpu, data, size):
+    def _attach_kernel_filter(self, sock):
         """
-        Process eBPF events received from kernel
+        Attach the loaded filter to the capture socket.
 
         Args:
-            cpu: CPU ID where the event occurred
-            data: Raw event data
-            size: Size of the data
+            sock: The AF_PACKET socket that trap packets are read from.
+
+        Returns:
+            bool: True if the kernel now pre-filters packets for this socket.
         """
-        # Check if we should stop
-        if stop_event and stop_event.is_set():
-            return
-
+        if self._bpf_fn is None:
+            return False
         try:
-            # Define the structure matching our eBPF program
-            class EventData(ct.Structure):
-                _fields_ = [
-                    ("src_ip", ct.c_uint32),
-                    ("dst_port", ct.c_uint16),
-                    ("size", ct.c_uint32)
-                ]
+            sock.setsockopt(socket.SOL_SOCKET, SO_ATTACH_BPF, self._bpf_fn.fd)
+            return True
+        except OSError as e:
+            logger.warning(f"Could not attach BPF filter to capture socket: {e}")
+            return False
 
-            # Parse the event data
-            event = ct.cast(data, ct.POINTER(EventData)).contents
+    def update_ports(self, listen_ports):
+        """
+        Update the kernel port map so port changes take effect without a restart.
 
-            # Convert source IP
-            src_ip = socket.inet_ntoa(ct.c_uint32(event.src_ip))
-            dst_port = event.dst_port
-
-            logger.debug(f"eBPF event: packet from {src_ip} to port {dst_port}, size={event.size}")
-
-            # In minimal mode, we need to capture the actual packet data from the socket
-            # This is because we don't extract the payload in the eBPF program
-            # Instead, we use the event as a trigger to know that a packet was detected
-
-            # For the pure event-based eBPF mode, we don't actually have the payload data
-            # We would need to use additional raw sockets to capture the full packets
-            # In production, you would want to implement a mechanism to correlate these events
-            # with actual packet data
-
-            # For now, we're just going to log the event
-            logger.info(f"eBPF event detected: SNMP trap from {src_ip} to port {dst_port}")
-
-            # In this minimal implementation, we fall back to raw packet capture for the actual data
-            # The eBPF program is just used for high-performance filtering
-
-        except Exception as e:
-            logger.error(f"Error processing eBPF event: {e}")
+        Args:
+            listen_ports: Complete list of UDP ports to monitor.
+        """
+        self.listen_ports = listen_ports
+        if self.bpf is None or not self.kernel_filter_attached:
+            return
+        ports_table = self.bpf.get_table("ports")
+        wanted = {p for p in listen_ports if isinstance(p, int) and 1 <= p <= 65535}
+        for key in list(ports_table.keys()):
+            if key.value not in wanted:
+                del ports_table[key]
+        for port in wanted:
+            ports_table[ct.c_uint16(port)] = ct.c_uint8(1)
+        logger.info(f"eBPF kernel filter ports updated: {sorted(wanted)}")
 
     def start(self):
         """
-        Start the packet capture
+        Start the packet capture.
+
+        Loads the kernel socket filter and attaches it to the capture socket.
+        If that is not possible, capture continues unfiltered in userspace.
 
         Returns:
-            bool: True if successful, False otherwise
+            bool: True if capture started (see kernel_filter_attached for mode).
         """
+        global _active_capture
         logger.info("Starting trapninja packet capture with eBPF acceleration")
 
-        # Try to initialize eBPF program first
-        ebpf_success = self._init_bpf_program()
+        if self._init_bpf_program():
+            _active_capture = self
+        else:
+            logger.warning("eBPF kernel filter unavailable, falling back to raw packet capture")
 
-        if ebpf_success:
-            try:
-                # Only set up perf buffer if program uses perf events
-                if getattr(self, '_uses_perf', False):
-                    # Open the perf buffer; lost_cb fires when the kernel drops
-                    # samples before userspace can read them (invisible trap loss).
-                    self.bpf["events"].open_perf_buffer(
-                        self._process_event, lost_cb=_ebpf_lost_cb
-                    )
-                    logger.info("eBPF perf buffer opened successfully")
+        if not self._init_raw_capture():
+            logger.error("Failed to start capture - raw socket could not be created")
+            return False
 
-                    # Start the polling thread
-                    self.poller_thread = threading.Thread(target=self._poll_events, daemon=True)
-                    self.poller_thread.start()
-                else:
-                    logger.info("Simple eBPF filter active (no perf events)")
-
-                # Start raw capture - eBPF filter will pre-filter packets
-                self._init_raw_capture()
-
-                logger.info(f"eBPF-accelerated packet capture started on interface {self.interface}")
-                return True
-            except Exception as e:
-                logger.error(f"Failed to start eBPF capture: {e}")
-                ebpf_success = False
-
-        # Fall back to raw capture if eBPF fails
-        if not ebpf_success:
-            logger.warning("eBPF initialization failed, falling back to raw packet capture")
-            raw_success = self._init_raw_capture()
-
-            if raw_success:
-                logger.info("Raw packet capture fallback started successfully")
-                return True
-            else:
-                logger.error("Failed to start capture - both eBPF and raw capture methods failed")
-                return False
-
-    def _poll_events(self):
-        """Poll for eBPF events"""
-        try:
-            logger.info("Starting eBPF event polling")
-
-            while not stop_event.is_set():
-                try:
-                    # Process available events
-                    self.bpf.perf_buffer_poll(timeout=100)
-
-                    # Sleep briefly to reduce CPU usage during polling
-                    time.sleep(0.01)
-                except KeyboardInterrupt:
-                    break
-                except Exception as e:
-                    if not stop_event.is_set():
-                        logger.error(f"Error polling eBPF events: {e}")
-                        time.sleep(1)  # Avoid tight loop on errors
-
-            logger.info("eBPF event polling stopped")
-        except Exception as e:
-            logger.error(f"Fatal error in eBPF event polling: {e}")
+        if self.kernel_filter_attached:
+            logger.info(
+                f"eBPF kernel filter attached to capture socket on {self.interface}; "
+                "only monitored UDP ports are delivered to userspace"
+            )
+        else:
+            logger.warning(
+                "Raw packet capture running WITHOUT a kernel filter: every IP packet "
+                "is read in userspace, which costs CPU under load"
+            )
+        return True
 
     def stop(self):
         """Stop packet capture"""
@@ -949,6 +668,9 @@ class MinimalTrapCapture:
                     _active_raw_socket = None
 
         # Clean up BPF resources
+        global _active_capture
+        if _active_capture is self:
+            _active_capture = None
         if self.bpf:
             # BPF resources are cleaned up automatically
             logger.info("BPF resources released")
@@ -1059,9 +781,13 @@ SnmpTrapCapture = MinimalTrapCapture
 
 # Function to update eBPF configuration
 def update_ebpf_config(listen_ports):
-    """Placeholder for updating eBPF configuration"""
+    """Push a changed port list into the running capture and its kernel filter."""
     logger.info(f"eBPF config update requested for ports: {listen_ports}")
-    logger.warning("Dynamic port updates not implemented in minimal eBPF mode")
+    capture = _active_capture
+    if capture is None:
+        logger.warning("No active eBPF capture; port change applies on next start")
+        return
+    capture.update_ports(list(listen_ports))
 
 
 # Forwarding function
