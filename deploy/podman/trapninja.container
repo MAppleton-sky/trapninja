@@ -26,6 +26,8 @@ DropCapability=all
 AddCapability=NET_RAW
 AddCapability=SETUID
 AddCapability=SETGID
+AddCapability=SYS_ADMIN
+Ulimit=memlock=-1:-1
 NoNewPrivileges=true
 Exec=daemon foreground
 

@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wheelhouse, and records the resolved versions in
   `/opt/trapninja-requirements.freeze` inside the image.
 
+### Changed
+
+- Container deployments now enable `SYS_ADMIN` and `Ulimit=memlock=-1:-1` by
+  default (`trapninja_add_sys_admin: true`; static Quadlet updated) so eBPF
+  works on RHEL 8 without manual edits. Set it `false` for Scapy-only capture.
+
 ### Fixed
 
 - Quadlet template adds `Ulimit=memlock=-1:-1` alongside the optional `SYS_ADMIN`

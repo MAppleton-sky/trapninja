@@ -41,7 +41,7 @@
     trapninja_config_force: false
     trapninja_config_src: "{{ inventory_dir }}/group_vars/trapninja/files/config/"
     trapninja_restart_service: false
-    trapninja_add_sys_admin: false   # only with host security owner approval
+    trapninja_add_sys_admin: true    # required for eBPF on RHEL 8 (no CAP_BPF); set false for Scapy-only
     trapninja_mem_limit: ""          # e.g. 2g; empty means no limit
   tasks:
 
