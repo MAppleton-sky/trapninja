@@ -28,6 +28,9 @@ AddCapability=SETUID
 AddCapability=SETGID
 {% if trapninja_add_sys_admin | bool %}
 AddCapability=SYS_ADMIN
+# RHEL 8 (4.18) accounts BPF maps against RLIMIT_MEMLOCK; without this the
+# map creation fails with "Operation not permitted".
+Ulimit=memlock=-1:-1
 {% endif %}
 NoNewPrivileges=true
 Exec=daemon foreground{% if trapninja_daemon_args %} {{ trapninja_daemon_args }}{% endif %}

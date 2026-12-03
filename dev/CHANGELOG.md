@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Quadlet template adds `Ulimit=memlock=-1:-1` alongside the optional `SYS_ADMIN`
+  capability so eBPF maps can be created on RHEL 8 (`could not open bpf map:
+  ports, error: Operation not permitted`).
 - Container host prerequisite checks follow symlinks so a dangling
   `/lib/modules/<running-kernel>/build` link fails validation instead of
   passing merely because the link exists.

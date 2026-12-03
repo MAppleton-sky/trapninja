@@ -162,7 +162,13 @@ under `[Container]` to enable that mode:
 
 ```ini
 AddCapability=SYS_ADMIN
+Ulimit=memlock=-1:-1
 ```
+
+The RHEL 8 kernel (4.18) has no `CAP_BPF`, so `bpf()` needs `SYS_ADMIN`, and BPF
+maps are charged to `RLIMIT_MEMLOCK`, hence the `Ulimit`. The log symptom is
+`could not open bpf map: ports, error: Operation not permitted`. With the
+Ansible play, set `-e trapninja_add_sys_admin=true`; the template adds both lines.
 
 Without that capability, the application still tries eBPF and reports its
 failure before falling back to Scapy. Do not use `--privileged` as a shortcut.
@@ -334,6 +340,7 @@ than setting SELinux to permissive.
 |---|---|
 | Service not generated | `daemon-reload` was run; the file ends in `.container`; run the Quadlet dry-run above |
 | `Unit trapninja.service not found` | File is not in `/etc/containers/systemd/` |
+| `could not open bpf map ... Operation not permitted` | Headers are fine; BPF needs `SYS_ADMIN` and `Ulimit=memlock=-1:-1` (set `trapninja_add_sys_admin=true` after security approval) |
 | Falls back to Scapy | `uname -r` matches installed `kernel-devel`; BCC paths exist; consider whether `SYS_ADMIN` is approved |
 | BCC cannot find `libclang-cpp.so.17` | On RHEL 8.10, verify `/usr/lib64/llvm17/lib/libclang-cpp.so.17` and `libLLVM-17.so` exist on the host. The Quadlet's `LD_LIBRARY_PATH` must include `/opt/trapninja/host-lib64/llvm17/lib`; redeploy the Quadlet, reload systemd and restart the service. No image rebuild is needed for this search-path change |
 | BCC cannot find kernel headers or reports `chdir(.../build)` failure | Install `kernel-devel-$(uname -r)` on the host. Verify `test -d /lib/modules/$(uname -r)/build` succeeds on both host and container, including the symlink target under `/usr/src/kernels`. BCC may attempt `modprobe` as a fallback; adding it to the container does not fix a missing development tree |
