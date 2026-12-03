@@ -118,8 +118,6 @@ def build_bpf_filter(handles: 'SubsystemHandles') -> str:
     Returns:
         BPF filter string
     """
-    from ..core.constants import FORWARD_SOURCE_PORT
-
     # Get local IP for parallel mode filtering
     local_ip = None
     if handles.force_sniff_mode:
@@ -144,14 +142,14 @@ def build_bpf_filter(handles: 'SubsystemHandles') -> str:
     if handles.fragment_reassembly_enabled:
         bpf_filter = modules.fragmentation.generate_fragment_aware_filter(
             LISTEN_PORTS,
-            exclude_sport=FORWARD_SOURCE_PORT,
+            inbound_only=True,
             local_ip=local_ip,
         )
         logger.info("Using fragment-aware BPF filter")
     else:
         bpf_filter = modules.fragmentation.generate_simple_filter(
             LISTEN_PORTS,
-            exclude_sport=FORWARD_SOURCE_PORT,
+            inbound_only=True,
             local_ip=local_ip,
         )
 

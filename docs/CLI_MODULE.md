@@ -1,6 +1,6 @@
 # TrapNinja CLI Module
 
-**TrapNinja Version:** 0.13.2
+**TrapNinja Version:** 0.13.3
 
 ## Overview
 

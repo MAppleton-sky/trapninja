@@ -386,28 +386,26 @@ class TestForwardTrap:
         # Should not have queued anything
         assert _queue_stats.total_queued == initial_queued
 
-    def test_skips_packet_from_forward_port(self):
-        """Test packet from FORWARD_SOURCE_PORT is skipped."""
-        from trapninja.network import forward_trap, _queue_stats
+    def test_forward_port_packet_not_filtered_by_source_port(self):
+        """Packets from FORWARD_SOURCE_PORT are queued; direction is filtered at capture."""
+        from trapninja.network import forward_trap, _queue_stats, LISTEN_PORTS
         from trapninja.core.constants import FORWARD_SOURCE_PORT
-        
-        initial_queued = _queue_stats.total_queued
-        
+        from scapy.all import IP, UDP
+
         mock_packet = MagicMock()
         mock_packet.haslayer.return_value = True
-        
-        # Packet from our forward port
         mock_udp = MagicMock()
         mock_udp.sport = FORWARD_SOURCE_PORT
-        mock_udp.dport = 162
-        
-        from scapy.all import IP, UDP
-        mock_packet.__getitem__ = MagicMock(side_effect=lambda k: MagicMock(src="1.1.1.1") if k == IP else mock_udp)
-        
+        mock_udp.dport = next(iter(LISTEN_PORTS))
+        mock_udp.payload = b'\x30\x00'
+        mock_ip = MagicMock(src="1.1.1.1")
+        mock_packet.__getitem__ = MagicMock(
+            side_effect=lambda k: mock_ip if k == IP else mock_udp)
+
+        initial_queued = _queue_stats.total_queued
         forward_trap(mock_packet)
-        
-        # Should not have queued (skipped due to source port)
-        # Note: actual behavior depends on LISTEN_PORTS check
+
+        assert _queue_stats.total_queued == initial_queued + 1
 
 
 class TestForwardPacket:

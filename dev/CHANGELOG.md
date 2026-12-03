@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.13.3] - 2026-12-03
+
+### Fixed
+
+- Capture no longer drops traps by source port 10162. Re-capture of our own
+  forwards is now prevented by direction (libpcap `inbound` in sniff mode,
+  `PACKET_OUTGOING` check on the eBPF raw socket), so traps relayed by another
+  TrapNinja instance (which sends from `FORWARD_SOURCE_PORT`) are processed.
+  Loopback traffic is reported as outgoing by the kernel and is therefore not
+  captured by sniff/eBPF mode.
+
 ## [0.13.2] - 2026-12-03
 
 ### Added

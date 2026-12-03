@@ -246,7 +246,8 @@ def capture_with_frag(packet_q, stop_ev, fragment_buffer):
 # Helper – drive _raw_capture_loop with fake packets
 # ---------------------------------------------------------------------------
 
-def _run_loop_with_packets(capture, packets, stop_ev, delay_before_stop=0.05):
+def _run_loop_with_packets(capture, packets, stop_ev, delay_before_stop=0.05,
+                           pkttype=0):
     """
     Run _raw_capture_loop in a background thread, feeding it synthetic packets
     via a mocked raw socket, then stop it.
@@ -266,13 +267,13 @@ def _run_loop_with_packets(capture, packets, stop_ev, delay_before_stop=0.05):
         try:
             pkt = next(packet_iter)
             current_packet[0] = pkt
-            return pkt
+            return pkt, ('eth0', 0x0800, pkttype, 1, b'')
         except StopIteration:
             # Signal done
             time.sleep(delay_before_stop)
             stop_ev.set()
             # Return a too-short packet so the loop discards and then exits
-            return b'\x00' * 10
+            return b'\x00' * 10, ('eth0', 0x0800, 0, 1, b'')
 
     def fake_select(rlist, wlist, xlist, timeout):
         if stop_ev.is_set():
@@ -280,7 +281,7 @@ def _run_loop_with_packets(capture, packets, stop_ev, delay_before_stop=0.05):
         return rlist, [], []
 
     mock_sock = MagicMock()
-    mock_sock.recv.side_effect = fake_recv
+    mock_sock.recvfrom.side_effect = fake_recv
     capture.raw_socket = mock_sock
 
     with patch('select.select', side_effect=fake_select):
@@ -424,25 +425,34 @@ class TestNonFragmentedPacketPassthrough:
 
         assert packet_q.empty()
 
-    def test_self_forwarded_packet_skipped(self, capture_no_frag, packet_q, stop_ev):
-        """Packets with src_port=FORWARD_SOURCE_PORT are skipped to prevent loops.
-        
-        When eBPF/raw socket capture is active, the AF_PACKET socket sees
-        outgoing traffic on the same interface. Packets we forward use
-        FORWARD_SOURCE_PORT as the source port, so we must skip these to
-        avoid re-capturing and double-counting traps.
-        """
+    def test_outgoing_packet_skipped(self, capture_no_frag, packet_q, stop_ev):
+        """Frames transmitted by this host (PACKET_OUTGOING) are not re-captured."""
         from trapninja.core.constants import FORWARD_SOURCE_PORT
-        
+
         snmp_payload = b'\x30\x26' + b'\x00' * 36
-        # Use FORWARD_SOURCE_PORT as source - should be skipped
         raw_pkt = _build_complete_packet(
             '10.1.1.5', 162, snmp_payload, src_port=FORWARD_SOURCE_PORT
         )
 
-        _run_loop_with_packets(capture_no_frag, [raw_pkt], stop_ev)
+        _run_loop_with_packets(capture_no_frag, [raw_pkt], stop_ev, pkttype=4)
 
-        assert packet_q.empty(), "Packet with FORWARD_SOURCE_PORT should be skipped"
+        assert packet_q.empty()
+
+    def test_incoming_packet_from_forward_port_captured(
+        self, capture_no_frag, packet_q, stop_ev
+    ):
+        """Traps relayed by another TrapNinja (sport 10162) are still captured."""
+        from trapninja.core.constants import FORWARD_SOURCE_PORT
+
+        snmp_payload = b'\x30\x26' + b'\x00' * 36
+        raw_pkt = _build_complete_packet(
+            '10.1.1.5', 162, snmp_payload, src_port=FORWARD_SOURCE_PORT
+        )
+
+        _run_loop_with_packets(capture_no_frag, [raw_pkt], stop_ev, pkttype=0)
+
+        assert not packet_q.empty()
+        assert packet_q.get_nowait()['src_ip'] == '10.1.1.5'
 
     def test_fragment_buffer_absent_does_not_affect_complete_packets(
         self, capture_no_frag, packet_q, stop_ev

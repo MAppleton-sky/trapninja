@@ -102,10 +102,10 @@ DEFAULT_SOURCE_PORT = 162
 
 # FORWARD_SOURCE_PORT: Port used when SENDING forwarded traps
 # CRITICAL: This MUST be different from DEFAULT_TRAP_PORT (162)
-# Using 162 for both sending and receiving causes a re-capture loop:
-#   - sniff filter "udp port 162" matches sport=162 OR dport=162
-#   - Forwarded packets with sport=162 get re-captured
-#   - This creates exponential packet multiplication
+# Re-capture of our own forwards is prevented by capturing inbound packets only
+# (BPF `inbound` / AF_PACKET PACKET_OUTGOING), not by source port, so traps
+# relayed by another TrapNinja instance from this port are still processed.
+# Keeping it distinct from 162 still avoids ambiguity in packet captures.
 # See: documentation/fixes/PACKET_RECAPTURE_LOOP_FIX.md
 FORWARD_SOURCE_PORT = 10162
 

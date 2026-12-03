@@ -590,6 +590,17 @@ class TestFilterGeneration:
         
         assert '50000' in result
 
+    def test_filters_inbound_only(self):
+        """inbound_only prefixes both filter variants with libpcap `inbound`."""
+        from trapninja.core.optional_modules import modules
+
+        simple = modules.fragmentation.generate_simple_filter([162], inbound_only=True)
+        frag = modules.fragmentation.generate_fragment_aware_filter([162], inbound_only=True)
+
+        assert simple.startswith('inbound and (')
+        assert frag.startswith('inbound and (')
+        assert 'src port' not in simple
+
     def test_simple_filter_with_local_ip(self):
         """Test generate_simple_filter with local IP."""
         from trapninja.core.optional_modules import modules

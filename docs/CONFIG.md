@@ -225,8 +225,7 @@ UDP ports to listen for incoming traps.
 Default: `[162]`
 
 **Note:** Ports below 1024 require root privileges.
-Port 10162 is reserved as TrapNinja's forwarding source port and excluded from
-recapture; do not use it as an example listener port.
+Port 10162 is TrapNinja's forwarding source port; own transmissions are excluded by direction (inbound-only capture), not by port. Do not use it as an example listener port.
 
 ---
 

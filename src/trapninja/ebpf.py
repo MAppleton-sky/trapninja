@@ -20,7 +20,6 @@ import traceback
 import platform
 from typing import Optional
 
-from .core.constants import FORWARD_SOURCE_PORT
 
 # PACKET_STATISTICS (SOL_PACKET level, value 6 in <linux/if_packet.h>) is
 # not exposed as a named constant in Python's socket module. Defined here
@@ -45,6 +44,9 @@ logger = logging.getLogger("trapninja")
 # Try to import BCC - wrap in try/except to handle failures gracefully
 BPF = None
 EBPF_IMPORT_ERROR = None
+
+# sockaddr_ll.sll_pkttype value for frames transmitted by this host
+_PACKET_OUTGOING = 4
 
 def _import_bcc():
     """
@@ -419,7 +421,13 @@ class MinimalTrapCapture:
                     continue
 
                 # Receive packet (65535 bytes covers any jumbo frame or fragment chain)
-                packet = self.raw_socket.recv(65535)
+                packet, addr = self.raw_socket.recvfrom(65535)
+
+                # Ignore frames this host transmitted (our own forwards).
+                # Direction, not source port, so traps relayed by another
+                # TrapNinja instance (sport 10162) are still captured.
+                if addr[2] == _PACKET_OUTGOING:
+                    continue
 
                 # Skip if too short for Ethernet + minimal IP header
                 if len(packet) < 34:  # 14 Ethernet + 20 IP
@@ -504,12 +512,6 @@ class MinimalTrapCapture:
                 udph = struct.unpack('!HHHH', packet[udp_start:udp_start + 8])
                 src_port = udph[0]
                 dst_port = udph[1]
-
-                # Skip packets originating from our forwarding port - AF_PACKET sees
-                # outgoing traffic on the same interface. This mirrors the BPF filter
-                # exclusion already present in sniff mode.
-                if src_port == FORWARD_SOURCE_PORT:
-                    continue
 
                 if dst_port not in self.listen_ports:
                     continue

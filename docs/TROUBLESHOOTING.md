@@ -136,10 +136,10 @@ The original BPF filter `udp port 162` matched both:
 - Incoming traps (dport=162) ✓
 - Our forwarded traps (dport=162) ✗ Also matched!
 
-**Solution**: TrapNinja 0.5.1+ uses a distinct source port (10162) and excludes it in the BPF filter:
+**Solution**: TrapNinja 0.5.1+ (updated in 0.13.3) captures inbound packets only, so its own forwards are never re-captured:
 
 ```
-BPF Filter: "udp dst port 162 and not udp src port 10162"
+BPF Filter: "inbound and (udp dst port 162)"
 ```
 
 **Verification**:

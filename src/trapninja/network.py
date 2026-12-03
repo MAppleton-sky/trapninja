@@ -551,12 +551,9 @@ def forward_trap(packet):
         if packet[UDP].dport not in LISTEN_PORTS:
             return
         
-        # SAFETY CHECK: Skip packets that came FROM us (shouldn't happen with
-        # correct BPF filter, but defense in depth)
-        if packet[UDP].sport == FORWARD_SOURCE_PORT:
-            logger.debug(f"Skipping packet with our source port {FORWARD_SOURCE_PORT}")
-            return
-        
+        # Our own forwards are excluded by the capture filter's `inbound`
+        # qualifier; filtering on sport here would drop traps relayed by
+        # other TrapNinja instances.
         packet_data = {
             'src_ip': packet[IP].src,
             'dst_port': packet[UDP].dport,

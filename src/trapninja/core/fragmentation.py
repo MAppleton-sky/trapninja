@@ -545,6 +545,7 @@ def generate_fragment_aware_filter(
     listen_ports: List[int],
     exclude_sport: Optional[int] = None,
     local_ip: Optional[str] = None,
+    inbound_only: bool = False,
 ) -> str:
     """
     Generate a BPF filter that captures both complete packets and fragments.
@@ -560,6 +561,9 @@ def generate_fragment_aware_filter(
         exclude_sport: Source port to exclude (prevents re-capture of forwarded packets)
         local_ip: Local IP to filter on (critical for parallel/sniff mode to avoid
                   capturing packets forwarded by other processes to other destinations)
+        inbound_only: Capture only packets received by this host (libpcap
+                  ``inbound``), which excludes our own forwards without
+                  discarding traps relayed from other TrapNinja instances
         
     Returns:
         BPF filter string
@@ -596,13 +600,17 @@ def generate_fragment_aware_filter(
         fragment_filter = "((ip[6:2] & 0x1fff) != 0 and ip proto 17)"
     
     # Combine: complete packets OR non-first fragments
-    return f"{complete_filter} or {fragment_filter}"
+    combined = f"{complete_filter} or {fragment_filter}"
+    if inbound_only:
+        return f"inbound and ({combined})"
+    return combined
 
 
 def generate_simple_filter(
     listen_ports: List[int],
     exclude_sport: Optional[int] = None,
     local_ip: Optional[str] = None,
+    inbound_only: bool = False,
 ) -> str:
     """
     Generate a simple BPF filter (no fragment support).
@@ -614,6 +622,8 @@ def generate_simple_filter(
         exclude_sport: Source port to exclude
         local_ip: Local IP to filter on (critical for parallel/sniff mode to avoid
                   capturing packets forwarded by other processes to other destinations)
+        inbound_only: Capture only packets received by this host (see
+                  generate_fragment_aware_filter)
         
     Returns:
         BPF filter string
@@ -629,7 +639,10 @@ def generate_simple_filter(
         port_filter = f"({port_filter} and dst host {local_ip})"
     
     if exclude_sport:
-        return f"({port_filter}) and not (udp src port {exclude_sport})"
+        port_filter = f"({port_filter}) and not (udp src port {exclude_sport})"
+    
+    if inbound_only:
+        return f"inbound and ({port_filter})"
     
     return port_filter
 

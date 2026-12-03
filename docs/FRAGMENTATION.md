@@ -120,7 +120,7 @@ guarantees. Adjust them using observed fragment arrival and resource usage.
 When enabled, TrapNinja uses an enhanced BPF filter:
 
 ```
-((udp dst port 162) and not (udp src port 10162)) or ((ip[6:2] & 0x1fff) != 0 and ip proto 17)
+inbound and ((udp dst port 162)) or ((ip[6:2] & 0x1fff) != 0 and ip proto 17)
 ```
 
 This captures:
@@ -160,7 +160,7 @@ They are not documented as output from a CLI command.
 Fragment reassembly ENABLED
   Timeout: 5.0s, Buffer: 100.0MB, Max datagrams: 10000
 Using fragment-aware BPF filter
-BPF filter: ((udp dst port 162) and not (udp src port 10162)) or ((ip[6:2] & 0x1fff) != 0 and ip proto 17)
+BPF filter: inbound and ((udp dst port 162)) or ((ip[6:2] & 0x1fff) != 0 and ip proto 17)
 
 # Debug level (when traps are reassembled)
 Reassembled fragmented trap from 10.1.2.3, payload size: 2048 bytes
@@ -259,7 +259,7 @@ Parallel/shadow mode settings are configured separately.
 ### BPF Filter Breakdown
 
 ```
-((udp dst port 162) and not (udp src port 10162))
+inbound and ((udp dst port 162))
     ^                           ^
     |                           |
     Incoming traps              Exclude our forwarded packets

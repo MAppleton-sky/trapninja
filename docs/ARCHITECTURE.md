@@ -1,6 +1,6 @@
 # TrapNinja Architecture
 
-**Version:** 0.13.2
+**Version:** 0.13.3
 **Last Updated:** November 2026
 
 **Feature in progress:** [Named trap capture sessions](TRAP_CAPTURE.md) describes
@@ -406,7 +406,7 @@ sequenceDiagram
 │                          FORWARDING LAYER                                  │
 │                                                                            │
 │   forward_packet() - Shared forwarding function                             │
-│   Source Port: FORWARD_SOURCE_PORT (10162) - prevents re-capture          │
+│   Source Port: FORWARD_SOURCE_PORT (10162); capture is inbound-only          │
 │                                                                            │
 │   ┌──────────────┐  ┌──────────────┐  ┌──────────────┐                    │
 │   │ Destination 1│  │ Destination 2│  │ Destination N│                    │
@@ -1002,7 +1002,7 @@ For systems without internet access:
 All packet forwarding uses functions from `processing/forwarder.py` with:
 - Centralized destination management
 - Consistent source port (`FORWARD_SOURCE_PORT = 10162`)
-- BPF filter exclusion to prevent re-capture loops
+- Inbound-only capture (BPF `inbound` / PACKET_OUTGOING check) prevents re-capture loops
 
 ### 2. HA Check at Processing Time
 

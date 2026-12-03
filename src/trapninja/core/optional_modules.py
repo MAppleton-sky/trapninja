@@ -327,7 +327,8 @@ class FragmentationModule(OptionalModule):
         self, 
         ports: list, 
         exclude_sport: int = None, 
-        local_ip: str = None
+        local_ip: str = None,
+        inbound_only: bool = False
     ) -> str:
         """
         Generate a BPF filter that handles fragmented packets.
@@ -339,19 +340,21 @@ class FragmentationModule(OptionalModule):
                 'generate_fragment_aware_filter',
                 ports,
                 exclude_sport=exclude_sport,
-                local_ip=local_ip
+                local_ip=local_ip,
+                inbound_only=inbound_only
             )
             if result:
                 return result
         
         # Fallback implementation
-        return self._generate_simple_filter(ports, exclude_sport, local_ip)
+        return self._generate_simple_filter(ports, exclude_sport, local_ip, inbound_only)
     
     def generate_simple_filter(
         self, 
         ports: list, 
         exclude_sport: int = None, 
-        local_ip: str = None
+        local_ip: str = None,
+        inbound_only: bool = False
     ) -> str:
         """Generate a simple BPF filter (no fragment handling)."""
         if self.available:
@@ -359,25 +362,29 @@ class FragmentationModule(OptionalModule):
                 'generate_simple_filter',
                 ports,
                 exclude_sport=exclude_sport,
-                local_ip=local_ip
+                local_ip=local_ip,
+                inbound_only=inbound_only
             )
             if result:
                 return result
         
-        return self._generate_simple_filter(ports, exclude_sport, local_ip)
+        return self._generate_simple_filter(ports, exclude_sport, local_ip, inbound_only)
     
     def _generate_simple_filter(
         self, 
         ports: list, 
         exclude_sport: int = None, 
-        local_ip: str = None
+        local_ip: str = None,
+        inbound_only: bool = False
     ) -> str:
         """Internal fallback filter generator."""
         port_filter = " or ".join([f"udp dst port {p}" for p in ports])
         if local_ip:
             port_filter = f"({port_filter} and dst host {local_ip})"
         if exclude_sport:
-            return f"({port_filter}) and not (udp src port {exclude_sport})"
+            port_filter = f"({port_filter}) and not (udp src port {exclude_sport})"
+        if inbound_only:
+            return f"inbound and ({port_filter})"
         return port_filter
 
 
