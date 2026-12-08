@@ -26,6 +26,59 @@ production servers. See [INSTALL.md](INSTALL.md) and
 [CONTAINER.md](CONTAINER.md). New scripts and procedures should use the
 hierarchical subcommand interface.
 
+## Where to Run Commands and Change Settings
+
+Containerisation does not replace the application CLI. Run normal
+`trapninja ...` commands on the host: the installed wrapper executes them
+inside the running container. Container/service administration remains with
+Ansible and systemd.
+
+Except for bare lifecycle commands, the wrapper needs a running container,
+even for help or file-based commands. If it is stopped or fails to start,
+use `systemctl` and `journalctl`, not `podman exec`, to diagnose it.
+
+### Application Commands Available Through the Wrapper
+
+| Function | Host command examples | Activation / limitations |
+|---|---|---|
+| Inspect application | `trapninja daemon status`, `trapninja config show`, `trapninja config destinations` | Executes inside the container; live queries need the daemon control socket |
+| Inspect statistics | `trapninja stats summary`, `trapninja stats destinations` | Queries node-local statistics; recreation resets live counters |
+| Block/unblock and redirect | `trapninja filter block-ip 192.0.2.10`, `trapninja filter list-blocked-ips`, `trapninja filter --help` | Saves mounted configuration; rules reload on the configured interval, normally 60 seconds |
+| Inspect HA / sync | `trapninja ha status`, `trapninja sync status` | Available when configured; state-changing HA commands require the approved HA procedure |
+| Manage SNMPv3 users | `trapninja snmpv3 status`, `trapninja snmpv3 add-user`, `trapninja snmpv3 list-users` | Supply required options; changes persist in the mounted credential store. Add/remove attempts live reload; check its acknowledgement |
+| Inspect metrics | `trapninja metrics show`, `trapninja metrics config` | `show` queries live metrics; `config` displays saved configuration |
+| Configure metrics | `trapninja metrics set-interval 30`, `trapninja metrics set-dir /opt/metrics` | Saves configuration; restart required for daemon activation. Directory must be writable/mounted and match the host collector |
+| Named recording | `trapninja capture start`, `trapninja capture list`, `trapninja capture show <session-id>` | Supply required start options; host tcpdump/mounts must work. Start holds its exec session; finalize before recreation |
+| Export/import files | `trapninja stats export`, `trapninja capture export`, `trapninja capture import` | Supply command-specific paths/options; paths are inside the container and must meet permission requirements |
+| Cache / failover replay | `trapninja cache ...`, `trapninja failover ...` | Not supported by the current image dependency profile: Redis client is absent |
+| Capture-file/session replay | `trapninja replay ...` | Lab-only, subject to safety gates; the live production container is not a replay environment |
+
+These are command families/examples, not complete invocations for every
+operation. Use the category help and [CLI reference](CLI.md) for required
+arguments. A command successfully saving a file does not necessarily mean
+the running daemon has applied it.
+
+### Settings Managed Outside Runtime CLI Commands
+
+| Setting | Where to change it | How it takes effect |
+|---|---|---|
+| Parallel, shadow or mirror mode | Deployment inventory `trapninja_daemon_args` | Redeploy and recreate the container; not a runtime toggle |
+| Capture-mode override / daemon logging options | Supported startup options in `trapninja_daemon_args` | Redeploy and recreate; command-specific `--debug` does not reconfigure the running daemon |
+| Interface, bind address, base capture mode | Host-mounted `/etc/trapninja/trapninja.json`, maintained by the deployment/configuration owner | Startup settings: approved restart required |
+| Destinations and routing rules | Mounted JSON / supported filter commands; inventory owns destinations when configured to render them | Periodic reload for routing files; reconcile with Ansible and PRIMARY-owned HA sync |
+| Listen ports | Mounted `/etc/trapninja/listen_ports.json` plus host firewall policy | Reload updates application ports and can restart UDP listeners; verify actual capture/backend and host ingress |
+| HA peer/transport, certificates and secret | Approved deployment configuration and protected mounted files | Apply through the HA rollout procedure, one node at a time; basic `ha configure` does not provision transport credentials |
+| Fragment reassembly / pipeline diagnostics | Mounted `capture_config.json` / `diagnostics_config.json` | Startup configuration: approved restart required |
+| Recording limits, interfaces and storage | Mounted `capture_sessions.json` | Loaded by capture commands; does not launch recording or reconfigure an active session |
+| Image version and Python packages | Image build/publish pipeline and inventory `trapninja_image` | Pull/deploy the qualified image and recreate; no runtime pip installs |
+| Capabilities, mounts, memory limit and stop timeout | Deployment variables / Quadlet template | Validate Quadlet, reload systemd and recreate; these are not application CLI settings |
+| Host kernel/BCC/tcpdump, firewall, SELinux, node_exporter | Host provisioning / platform management | Follow the relevant host change process and qualify affected integration |
+
+The current external container playbook defaults to restarting changed inputs.
+Target only the approved node during HA rollout; do not assume redeploy is
+non-disruptive. See [configuration authority](CONFIG_SYNC.md#container-and-deployment-authority)
+and [container operations](CONTAINER.md#operations).
+
 ---
 
 ## Quick Start
@@ -65,14 +118,13 @@ do not establish destination delivery.
 
 ### Commands
 
-| Command | Description |
-|---------|-------------|
-| `daemon start` | Start the systemd-managed container |
-| `daemon stop` | Stop the systemd-managed container |
-| `daemon restart` | Recreate the container through systemd |
-| `daemon status` | Show service status and statistics |
-| `daemon foreground` | Direct development/legacy CLI only; rejected by the production wrapper |
-| `--debug daemon foreground` | Direct development/legacy debugging only |
+| Host application command | Container/service equivalent |
+|---|---|
+| `trapninja daemon start` | `sudo systemctl start trapninja.service` |
+| `trapninja daemon stop` | `sudo systemctl stop trapninja.service` |
+| `trapninja daemon restart` | `sudo systemctl restart trapninja.service` |
+| `trapninja daemon status` | Application status via exec; use `sudo systemctl status trapninja.service` for service-level status |
+| `trapninja daemon foreground` | Rejected by wrapper; use logs for the existing managed process |
 
 The production wrapper rejects options on `daemon start/stop/restart`; select
 mode/logging options in deployment inventory with `trapninja_daemon_args`.
@@ -83,11 +135,12 @@ PID 1 in status is normal inside a container.
 
 Run TrapNinja alongside an existing trap receiver for testing:
 
-| Option | Description |
-|--------|-------------|
-| `--shadow-mode` | Observe traps without forwarding (safe testing) |
-| `--mirror-mode` | Capture and forward in parallel (duplicates) |
-| `--parallel` | Force sniff capture for coexistence |
+| Desired mode | Deployment inventory value | Forwarding behavior |
+|---|---|---|
+| Normal | `trapninja_daemon_args: ""` | Normal configured capture/forwarding, subject to filters and HA |
+| Parallel | `trapninja_daemon_args: "--parallel"` | Forces sniff coexistence; forwarding remains enabled subject to filters and HA |
+| Shadow | `trapninja_daemon_args: "--shadow-mode"` | Observe only; no forwarding |
+| Mirror | `trapninja_daemon_args: "--mirror-mode"` | Sniff and forward alongside another receiver; duplicate delivery is possible |
 
 ```yaml
 # Deployment inventory: observe only
@@ -97,6 +150,33 @@ trapninja_daemon_args: "--shadow-mode"
 Deploy to the approved test/standby node and recreate its container. Mirror
 mode uses `--mirror-mode` and can duplicate alarms; do not enable it against
 live destinations without approval.
+
+For example, to enable parallel mode:
+
+1. Set `trapninja_daemon_args: "--parallel"` in the target node/group's
+   deployment inventory. Preserve any other approved startup options.
+2. Run the external `playbooks/trapninja/deploy_container.yaml` deployment for
+   only the approved test/standby node. If automatic restarts are disabled,
+   coordinate an explicit `trapninja daemon restart` after deployment.
+3. Check `trapninja daemon status`, `trapninja shadow status` and application
+   startup logs for the selected mode. Verify traffic at controlled receivers.
+4. To return to normal, remove only the mode option, redeploy and recreate.
+
+The rendered Quadlet uses `Exec=daemon foreground --parallel`; you do not
+run that command manually inside the live container. Editing inventory without
+redeploying does nothing, and restarting without updating the deployed Quadlet
+retains the old options.
+
+The production wrapper rejects these direct-host commands:
+
+```bash
+trapninja daemon start --parallel
+trapninja daemon restart --shadow-mode
+trapninja daemon foreground --mirror-mode
+```
+
+They remain direct CLI forms for development/legacy installations only.
+Do not bypass the wrapper to start a second daemon.
 
 See [SHADOW_MODE.md](SHADOW_MODE.md) for detailed documentation.
 
@@ -338,10 +418,9 @@ Redirection configuration is checked on the configured reload interval
 (`config_check_interval`, 60 seconds by default). Changes are loaded
 automatically without restart.
 
-To force an immediate reload, restart the service:
-```bash
-trapninja daemon restart
-```
+Normally allow the reload interval rather than interrupt forwarding. A restart
+also reloads configuration, but recreates the container and must be coordinated
+through an approved maintenance/HA procedure.
 
 ### Troubleshooting Redirection
 
@@ -505,12 +584,17 @@ trapninja stats destinations
 ### Export Statistics
 
 ```bash
-# JSON export
-trapninja stats export -f json -o ./stats.json
+# JSON export to persistent container-visible storage
+trapninja stats export -f json -o /var/log/trapninja/stats.json
 
 # Prometheus format
-trapninja stats export -f prometheus -o ./stats.prom
+trapninja stats export -f prometheus -o /var/log/trapninja/stats.prom
 ```
+
+These files are also visible on the host through the standard log mount.
+For host-side JSON redirection instead, use
+`trapninja --json stats summary > ./stats-summary.json`; the shell opens that
+file on the host. This differs from a CLI `-o` path opened inside the container.
 
 ### Statistics Options Reference
 
@@ -528,7 +612,11 @@ See [GRANULAR_STATS.md](GRANULAR_STATS.md) for all options.
 
 ## Trap Caching & Replay
 
-TrapNinja caches traps in Redis for replay during monitoring outages.
+The application optionally caches traps in Redis for replay during monitoring
+outages. **The current container image has no Python Redis client and caching
+is disabled.** The commands below describe a separately qualified Redis-enabled
+profile, not available production-container functions. Changing cache JSON
+alone does not add the missing dependency; rebuild/qualify the image instead.
 
 ### Check Cache Status
 
@@ -647,6 +735,13 @@ trapninja --yes snmpv3 remove-user \
 ```
 
 See [SNMPV3_CREDENTIALS.md](SNMPV3_CREDENTIALS.md) for complete documentation including supported protocols, Engine ID formats, vendor-specific examples, and troubleshooting.
+
+The add/remove commands save the persistent mounted credential store and
+attempt to notify the daemon through its control socket. Confirm the
+“credentials active immediately” acknowledgement; if notification fails,
+coordinate an approved restart rather than assuming the saved entry is active.
+Protect passphrases: prefer interactive entry over command-line arguments,
+which can appear in process listings/history.
 
 ---
 

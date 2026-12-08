@@ -9,6 +9,9 @@ scripts.
 
 ## Container CLI Contract
 
+For an operator-oriented command/setting ownership matrix and a parallel-mode
+rollout example, see [the User Guide](USER_GUIDE.md#where-to-run-commands-and-change-settings).
+
 On containerised hosts, `/usr/local/bin/trapninja` is a wrapper around
 `podman exec trapninja python -m trapninja.main`. It uses rootful Podman and
 allocates a TTY only for interactive commands. `TRAPNINJA_CONTAINER` and
