@@ -10,7 +10,7 @@ TrapNinja is an enterprise-grade SNMP trap forwarding system designed for teleco
 - **High Availability**: Primary/Secondary deployment with configurable heartbeat and failover timing
 - **Service-Based Routing**: Route traps to specialized NOCs by IP or OID
 - **IP/OID Filtering**: Block unwanted traps at the forwarder level
-- **Trap Caching**: Redis-based 2-hour retention for replay during outages
+- **Trap Caching**: Optional Redis-based retention/replay; disabled in the current container profile
 - **SNMPv3 Support**: Decrypt SNMPv3 traps and forward as SNMPv2c
 - **Prometheus Metrics**: Comprehensive monitoring and alerting
 - **eBPF Acceleration**: Optional kernel-level packet filtering
@@ -19,7 +19,7 @@ TrapNinja is an enterprise-grade SNMP trap forwarding system designed for teleco
 
 ```bash
 # From the gnoa-network-assurance-automation-ansible checkout:
-bash run_playbook.sh samplicator playbooks/trapninja/deploy_code.yaml stage
+bash run_playbook.sh samplicator playbooks/trapninja/deploy_container.yaml stage
 ```
 
 The wrapper prompts for the Ansible Vault password. The playbook then prompts
@@ -28,10 +28,11 @@ inventory, or enter a branch/tag explicitly. Replace `samplicator` and `stage`
 with the required host-group limit and inventory environment (`prod`, `stage`,
 or `dev`).
 
-Production deployment is Ansible-managed: it installs Python 3.12, creates
-`/opt/trapninja-venv`, verifies and installs the locked offline wheelhouse,
-deploys the application and configuration, and manages the systemd service.
-Do not install production dependencies manually with `pip`.
+Production deployment is Ansible-managed rootful Podman on RHEL 8.10 x86_64.
+Python 3.12, application code and Python dependencies are in the OCI image;
+the host supplies configuration, persistent storage, BCC and kernel support.
+The CLI wrapper uses `podman exec`, while systemd manages the foreground daemon
+through a Quadlet. Do not install production dependencies manually with `pip`.
 See [docs/INSTALL.md](docs/INSTALL.md) for prerequisites and verification.
 
 ## Container Deployment
@@ -78,15 +79,16 @@ trapninja/
 
 ### Requirements
 
-- RHEL 8.x / CentOS 8 / Rocky Linux 8 (or compatible)
-- Python 3.12+
-- Root privileges (for raw socket access)
+- Container target: RHEL 8.10 x86_64, rootful Podman with Quadlet support
+- Matching host kernel development packages, BCC and tcpdump
+- Python 3.12 inside the image; no host virtualenv is required
+- Approved raw-capture/eBPF capabilities and SELinux policy
 
 ### Production Installation
 
-Use the Ansible deployment command above. It installs the locked Python runtime
-dependencies into `/opt/trapninja-venv`; do not install production packages
-manually with system `pip`.
+Use the Ansible deployment command above after provisioning host prerequisites.
+Build and publish the image before deployment; qualify the exact image digest
+on the target host. See [docs/CONTAINER.md](docs/CONTAINER.md).
 
 ### Developer Package Build (Not Used for Production)
 
@@ -115,10 +117,11 @@ pip3.12 install --break-system-packages -r dev/requirements.txt
 pip3.12 install --break-system-packages -e ".[dev]"
 ```
 
-Host-level dependencies such as BCC, libpcap, and matching kernel headers are
-provided by the server's base provisioning; the application playbook only
-installs Python 3.12 and the locked application wheels. Redis caching is disabled
-in the current runtime profile.
+In the container deployment, libpcap and Python dependencies are image-owned;
+BCC, matching kernel headers, shared libraries and tcpdump are host-provided.
+The Dockerfile resolves dependency ranges at build time and records the result
+in `/opt/trapninja-requirements.freeze`. Redis caching is disabled in the
+current runtime profile.
 
 See [docs/INSTALL.md](docs/INSTALL.md) for detailed installation instructions.
 
@@ -134,18 +137,18 @@ See [docs/USER_GUIDE.md](docs/USER_GUIDE.md) for complete usage instructions.
 ## Deployment
 
 Production deployment is driven by playbooks in the separate
-`gnoa-network-assurance-automation-ansible` repository. The playbook deploys
-source to `/opt/trapninja/` and its isolated Python environment to
-`/opt/trapninja-venv/`:
+`gnoa-network-assurance-automation-ansible` repository. Its
+`playbooks/trapninja/deploy_container.yaml` installs the CLI wrapper and Quadlet,
+supplies host configuration and pulls the image. The image contains
+`src/trapninja/` and `src/VERSION`, not runtime configuration or development tests.
 
-- `trapninja.py` - Entry point
-- `trapninja/` - Python package
-- `config/` - Default configurations
-- `VERSION` - Version file
+Persistent host mounts hold configuration, logs, metrics and captures.
+The host network namespace is shared; there is no container port-publishing
+layer. Image or Quadlet changes require container recreation. Upgrade HA nodes
+one at a time, starting with the secondary.
 
-The versioned wheelhouse under `dev/packages/` is transferred for an offline
-install. Test fixtures, docs, and other development tools are not copied into
-the application directory.
+The former `deploy_code.yaml` host-virtualenv workflow is a separate legacy
+installation, not the current container build or deployment process.
 
 ## Configuration
 
@@ -173,6 +176,7 @@ when enabled; see [docs/HA.md](docs/HA.md#authenticated-ha-channel).
 |----------|-------------|
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | Operations guide with examples |
 | [docs/INSTALL.md](docs/INSTALL.md) | Detailed installation instructions |
+| [docs/CONTAINER.md](docs/CONTAINER.md) | Image build, Quadlet deployment, lifecycle and acceptance checks |
 | [docs/CLI.md](docs/CLI.md) | Complete CLI reference |
 | [docs/CONFIG.md](docs/CONFIG.md) | Active configuration and legacy-file limitations |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design, directory structure, and deployment |

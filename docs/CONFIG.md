@@ -9,6 +9,28 @@ TrapNinja uses JSON configuration files stored in the configuration directory. T
 3. `./config` (relative to source directory, for development)
 4. `/opt/trapninja/config` (default installation location)
 
+## Container Deployment
+
+The Quadlet sets `TRAPNINJA_CONFIG=/etc/trapninja` and mounts host configuration
+there read-write. Runtime JSON is not baked into the image. The CLI wrapper
+uses this same mount, so rule/credential changes persist across recreation.
+The external deployment seeds missing defaults but can render inventory-managed
+destinations/HA configuration; coordinate that authority with CLI edits and HA
+sync. See [runtime changes](CONTAINER.md#runtime-changes).
+
+Configure metrics to a mounted writable path, normally `/opt/metrics`, and
+match the host node_exporter textfile directory. Capture storage normally uses
+`/var/lib/trapninja/captures`. HA certificate/key paths, replay profiles and
+credential/input files must be visible inside the container with appropriate
+permissions, not merely present at an arbitrary host path.
+
+Select daemon shadow/mirror/parallel options through deployment
+`trapninja_daemon_args`; lifecycle flags are rejected by the container wrapper.
+Mode options and Quadlet/mount changes require recreation. File hot reload
+does not imply every startup-only setting is dynamically applied.
+The current image lacks the Redis Python client: setting cache `enabled` alone
+does not enable a supported cache/replay deployment.
+
 ## Configuration Files
 
 | File | Purpose |
@@ -54,7 +76,7 @@ not inferred from forwarding configuration. See [Phase 2 operations](TRAP_CAPTUR
 The source distribution includes defaults in `src/config/` and annotated
 examples in `config.example/`. Both sets must be checked when updating settings.
 They are not interchangeable deployment profiles: for example, the shipped HA
-templates retain port 8162 while the generic example uses 60006, and cache
+templates use port 60006, and cache
 enablement differs. Review ports, addresses, destinations and feature enablement
 before deploying; do not overwrite existing operator configuration blindly.
 

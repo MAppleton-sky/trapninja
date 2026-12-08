@@ -8,6 +8,25 @@ The capture file replay feature allows you to replay packets from pcap/pcapng ca
 
 **IMPORTANT:** This is a development and testing tool. It is NOT intended for use on live production systems.
 
+## Container Lab Execution
+
+Replay must run on separately approved lab infrastructure. The production
+wrapper executes in the running daemon's container and shares its configuration,
+network namespace and PID-file safety gate; it is not an isolated replay
+environment. A fresh container or absent PID file alone does not prove that
+destinations are safe.
+
+Inputs, profiles, credentials and report paths must exist inside approved
+mounts with the required private permissions. Host `./traps.pcap` and host
+`/tmp` are not automatically visible. Arbitrary host environment variables,
+including `TRAPNINJA_REPLAY_ALLOW`, are not forwarded by the wrapper. Do not
+bypass the live-daemon gate to qualify production containerisation.
+
+Provision a separate lab execution environment with approved egress controls
+and image dependencies. The standard wrapper requires a running container;
+stopping the service does not turn it into a standalone lab replay launcher.
+See [CONTAINER.md](CONTAINER.md#filesystem-and-environment-boundaries).
+
 ---
 
 ## Managed Named-Session Replay (0.13.0)
@@ -303,10 +322,10 @@ These appear in the console output and JSON summary.
 
 **"Cannot generate SNMPv3: pycryptodome not available"**
 
-For production, dependencies are provisioned by the Ansible deployment from
-its locked offline wheelhouse; do not install packages with pip on production
-servers. See [INSTALL.md](INSTALL.md). Development/recovery installation is
-described separately there.
+The container image includes pycryptodome at build time. Check the selected
+image and its dependency freeze, not host Python; do not install packages with
+pip on production servers. Replay remains lab-only. See [CONTAINER.md](CONTAINER.md)
+and the separate development/recovery instructions in [INSTALL.md](INSTALL.md).
 
 **"No credentials found for engine ID"**
 

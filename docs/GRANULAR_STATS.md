@@ -4,6 +4,14 @@ This document covers TrapNinja's granular statistics system for tracking per-IP,
 
 ## Overview
 
+In the container deployment, run statistics commands through the host CLI
+wrapper so they query the daemon's container-local control socket. Live
+statistics remain per-node and in memory; container recreation resets them.
+Persistent JSON/Prometheus files are exported snapshots, not restored live
+state. Their directory follows the metrics exporter configuration, normally
+the host-mounted `/opt/metrics`; default-path examples below must be adjusted
+to `trapninja metrics config`. See [METRICS.md](METRICS.md).
+
 The granular statistics system provides detailed tracking beyond the aggregate metrics:
 
 | Metric Type | What It Tracks | Use Case |

@@ -2,7 +2,38 @@
 
 This document describes the security measures implemented in TrapNinja to address common vulnerability patterns identified by static security analysis.
 
-## Overview
+## Container Deployment Security
+
+The current runtime is rootful Podman with host networking, not a rootless
+application sandbox. Host interfaces, firewall policy and the host kernel are
+shared. Restrict UDP trap ingress and HA TCP access to approved sources/peers.
+
+The Quadlet uses a read-only root, `NoNewPrivileges=true` and drops capabilities
+before adding `NET_RAW`, `SETUID` and `SETGID`. The default RHEL 8 eBPF profile
+also grants broad `SYS_ADMIN` and unlimited memlock; this is a deliberate
+privilege trade-off, not equivalent to an unprivileged container. Disable that
+profile only with a tested capture fallback. Do not use `--privileged`.
+
+Configuration, logs, metrics and captures are writable host mounts, so a
+compromised process can modify them. Protect credentials/configuration and
+private captures with ownership/modes; do not expose them through the metrics
+directory. Keep SELinux enforcing. Relabel only application-owned mount paths,
+not host library, BCC or kernel trees.
+
+Image scans cover image-owned packages, not bind-mounted host BCC/libraries,
+tcpdump or the running kernel. Patch and qualify both layers. Dependency ranges
+are resolved during build; retain the image digest and dependency freeze, scan
+before promotion and do not install packages into the running container.
+
+The rootful CLI wrapper delegates commands through sudo/Podman or systemd.
+Review operator authorization accordingly; do not grant unrestricted rootful
+Podman access as if it were a read-only application-status permission.
+
+See [CONTAINER.md](CONTAINER.md) for the exact mounts, capabilities and runtime
+boundaries. The following sections describe application-level controls, not
+a complete audit or certification of the deployed host.
+
+## Application Security Overview
 
 TrapNinja has been updated to address the following Common Weakness Enumerations (CWEs):
 

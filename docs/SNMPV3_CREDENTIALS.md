@@ -20,10 +20,12 @@ The SNMPv3 security model uses three key elements:
 
 ## Prerequisites
 
-SNMPv3 depends on the application's locked runtime packages. In production,
-Ansible deploys the prebuilt, checksummed offline wheelhouse; **do not run pip
-or install packages at runtime on production servers**. Development or manual
-recovery installation instructions are in [INSTALL.md](INSTALL.md).
+SNMPv3 dependencies are installed in the OCI image at build time from the
+runtime requirement ranges. Resolved versions are recorded in
+`/opt/trapninja-requirements.freeze`; qualify decryption with the exact promoted
+image. **Do not run pip or install packages at runtime on production servers.**
+The offline wheelhouse applies to the separate legacy host installation.
+See [CONTAINER.md](CONTAINER.md) and [INSTALL.md](INSTALL.md).
 
 Verify dependencies are installed:
 
@@ -60,6 +62,11 @@ its containing host with filesystem permissions and service-account controls.
 ## Adding SNMPv3 Users
 
 ### Interactive Mode (Recommended)
+
+Use the host wrapper on container deployments. The credentials file is under
+the persistent `/etc/trapninja` host mount, not baked into the image. Verify
+existing credentials were migrated and are accessible to the running daemon;
+recreation does not automatically supply missing engine/user entries.
 
 The safest method prompts for passphrases without echoing them to the terminal:
 
@@ -103,7 +110,8 @@ text.
 
 ### From Environment Variables
 
-For automation without exposing secrets:
+For direct development/legacy CLI automation (values still become command-line
+arguments and can be exposed through process listings):
 
 ```bash
 export SNMPV3_AUTH_PASS="MyAuthPassword123"
@@ -119,6 +127,11 @@ trapninja snmpv3 add-user \
 
 unset SNMPV3_AUTH_PASS SNMPV3_PRIV_PASS
 ```
+
+The container wrapper does not forward arbitrary exported host variables.
+Shell-expanded passphrase flags still place secrets in command arguments;
+prefer interactive prompts or the approved deployment secret mechanism.
+Do not paste credential files or passphrases into diagnostics.
 
 ---
 
@@ -504,8 +517,11 @@ Authentication or privacy credentials don't match.
 ### Decryption Works in Test But Not in Production
 
 1. Ensure TrapNinja is running as a user with access to the credentials file
-2. Check file permissions: `ls -la config/snmpv3_credentials.json`
-3. Verify pysnmp is installed for the Python instance running TrapNinja
+2. Check the mounted host file permissions:
+   `ls -la /etc/trapninja/snmpv3_credentials.json`
+3. Use `trapninja snmpv3 status` to check the image's subsystem, not host Python
+4. Confirm test inputs and credentials are visible inside the container;
+   host `/tmp` is not shared with container `/tmp`
 
 ### Engine ID Mismatch
 
@@ -515,11 +531,22 @@ Different Engine IDs may be seen when:
 - Trap originated from a sub-agent
 - Device was re-provisioned
 
-Use verbose logging to see actual Engine IDs:
+Use the mounted application log to inspect reported Engine IDs:
 
 ```bash
-trapninja --debug daemon foreground 2>&1 | grep "Engine ID"
+grep -i "engine" /var/log/trapninja/trapninja.log | tail -20
 ```
+
+Direct `daemon foreground` debugging is not supported by the production
+wrapper. Configure approved logging at deployment time if more evidence is
+needed. A missing-credential warning does not alone establish trap loss:
+the live pipeline can forward original encrypted v3 when no credentials exist;
+configured credentials that fail decryption instead cause an explicit drop.
+Verify receiver-side acceptance as well as counters.
+
+All `test-decrypt`/conversion file examples in this guide require inputs and
+outputs visible to the executing process. In a container use approved private
+mounted storage, not an arbitrary host file path.
 
 ### Password Policy Issues
 

@@ -16,6 +16,23 @@ and JSON formats.
 
 ## Architecture
 
+### Container Export Boundary
+
+The daemon writes metrics from inside the container to a host-backed writable
+directory. The deployed template mounts `/opt/metrics`; set
+`metrics_config.json` `directory` to that path and configure the host
+node_exporter accordingly. The application default remains
+`/var/log/trapninja/metrics`, which is also writable under the log mount; it is
+not automatically the collector's selected directory.
+
+Use `trapninja metrics config` and `trapninja metrics show` through the wrapper
+to inspect the live daemon. TrapNinja does not expose a built-in HTTP metrics
+endpoint; Prometheus scrapes host node_exporter. Confirm file freshness,
+collector read permissions and parse success, not just file existence.
+Recreation resets live counters but persistent files can contain the previous
+process's snapshot until refreshed. See
+[CONTAINER.md](CONTAINER.md#deployment-acceptance-checks).
+
 ### Counter Source of Truth (v0.8.1+)
 
 As of v0.8.1, trap total counters (received, forwarded, blocked, redirected,
@@ -445,13 +462,17 @@ would misrepresent when the accumulation started.
 
 ```bash
 # Start node_exporter pointing at the metrics directory
-node_exporter --collector.textfile.directory=/var/log/trapninja/metrics
+node_exporter --collector.textfile.directory=/opt/metrics
 ```
 
 Node_exporter picks up `.prom` files in this directory. The current main and
 granular files both contain `trapninja_uptime_seconds`, with different types.
 Avoid relying on scraping both files together until that implementation
 collision is resolved.
+
+This is a collector configuration example; update the existing host
+node_exporter service rather than starting a second instance. Later examples
+using the application default path must be adjusted to the deployed directory.
 
 ```yaml
 # prometheus.yml

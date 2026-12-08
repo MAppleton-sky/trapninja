@@ -6,6 +6,19 @@ Configuration synchronization keeps shared configurations synchronized between H
 
 ## Architecture
 
+### Container and Deployment Authority
+
+Shared JSON files are written through each container's read-write host
+`/etc/trapninja` mount and survive container recreation. Containerisation does
+not expand the sync allowlist or sync images, Quadlets, host packages, TLS keys
+or node-local statistics.
+
+The external Ansible deployment seeds missing defaults but can manage
+`destinations.json` and `ha_config.json` from inventory. Coordinate deployment
+authority with PRIMARY-owned sync and runtime CLI edits; redeployment must not
+unexpectedly restore older routing rules. Apply host/image changes per node,
+secondary first. See [CONTAINER.md](CONTAINER.md#runtime-changes).
+
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
 │                    CONFIG SYNC ARCHITECTURE                           │

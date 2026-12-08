@@ -5,6 +5,13 @@ replay from the promoted node's configured cache, while the `failover` CLI
 uses a separate Redis-backed tracking manager. Neither path guarantees
 zero trap loss.
 
+**Container deployment limitation:** The current image has caching disabled
+and no Python Redis client. Redis-backed automatic/CLI replay described here
+requires a separately reviewed and qualified image/profile. Container restart
+or HA promotion does not restore missing cache data or in-memory queues.
+Native HA forwarding remains independent of Redis. See
+[CACHE.md](CACHE.md) and [CONTAINER.md](CONTAINER.md).
+
 ## Overview
 
 During HA promotion, traps may not be forwarded for a short interval. The

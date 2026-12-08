@@ -8,6 +8,21 @@ The CLI module provides a clean, modular command-line interface for TrapNinja us
 
 ## Architecture
 
+### Deployment Wrapper Boundary
+
+The Python registry/parser remains unchanged by containerisation. Production
+adds a host shell wrapper that delegates ordinary commands to
+`podman exec ... python -m trapninja.main` and maps bare daemon lifecycle commands
+to systemd. Lifecycle options and `daemon foreground` are rejected before
+Python dispatch; modes come from deployment `trapninja_daemon_args`.
+
+Direct daemon-mode/foreground examples below describe the Python API or
+development/legacy installations, not production wrapper invocations. File
+arguments and the control socket live in the container filesystem; arbitrary
+host environment variables are not forwarded. Cache/failover examples require
+an optional Redis-enabled image, absent from the current profile.
+See [CLI.md](CLI.md#container-cli-contract) and [CONTAINER.md](CONTAINER.md).
+
 ### Module Structure
 
 ```
@@ -272,8 +287,9 @@ trapninja stats export -f json -o ./stats.json
 **Purpose**: Shadow and mirror mode operations
 
 **Command helpers**: `show_shadow_status()` and `export_shadow_stats()`.
-Runtime mode is selected through daemon start/restart/foreground options; there
-are no `shadow enable` or `shadow disable` subcommands.
+Runtime mode is selected through direct daemon start/restart/foreground options,
+or deployment `trapninja_daemon_args` for a container; there are no
+`shadow enable` or `shadow disable` subcommands.
 
 **CLI Commands**:
 ```bash

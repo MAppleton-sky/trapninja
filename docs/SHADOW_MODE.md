@@ -6,6 +6,35 @@ Shadow and parallel modes let TrapNinja capture traffic alongside an existing
 SNMP trap receiver for testing and validation. Review forwarding behavior
 carefully before enabling mirror or parallel mode.
 
+## Container Deployment
+
+The production host wrapper does not start a separate foreground daemon or
+accept mode options on `daemon start/restart`. Set the mode in deployment
+inventory and recreate the managed container on an approved test/standby node:
+
+```yaml
+trapninja_daemon_args: "--shadow-mode"
+```
+
+For mirror mode use `--mirror-mode`; for sniff coexistence without disabling
+forwarding use `--parallel`. These modes share the host network namespace.
+Mirror/parallel operation can duplicate alarms when another receiver also
+forwards; require approved destinations and a controlled test window.
+
+Follow the running process with:
+
+```bash
+sudo journalctl -u trapninja.service -f
+trapninja daemon status
+trapninja shadow status
+```
+
+Log paths must be writable inside a host mount, such as
+`/var/log/trapninja/shadow_traps.log`. Do not start a second daemon inside the
+running container. The direct foreground/background examples in the remaining
+sections apply only to development or legacy host installations.
+See [CONTAINER.md](CONTAINER.md#cli-access).
+
 ## How It Works
 
 Traditional SNMP trap receivers bind to UDP port 162, preventing other applications from receiving traps on the same port. Sniff capture uses Scapy/libpcap and does not bind the UDP trap port. Socket
@@ -63,7 +92,7 @@ sudo trapninja daemon foreground --parallel
 
 ## Running Modes
 
-### Foreground Mode
+### Direct Foreground Mode (Development / Legacy Host)
 
 Run in foreground for testing and debugging:
 
@@ -78,9 +107,9 @@ sudo trapninja --debug daemon foreground --mirror-mode
 sudo trapninja daemon foreground --parallel
 ```
 
-### Background Daemon Mode
+### Direct Background Daemon Mode (Legacy Host)
 
-Run as a background daemon for production use:
+On a legacy host installation only:
 
 ```bash
 # Start daemon in shadow mode (observe only)
@@ -113,7 +142,8 @@ sudo trapninja daemon stop
 | `--log-traps FILE` | Log all observed traps to file |
 
 These mode options work with `daemon start`, `daemon restart`, and
-`daemon foreground`. `--debug` is a root-level option and must appear before
+`daemon foreground` in the direct CLI, not through the container lifecycle
+wrapper. `--debug` is a root-level option and must appear before
 `daemon`.
 
 ## Configuration and Runtime Limits
@@ -133,7 +163,8 @@ When no daemon is running, `trapninja shadow status` displays fallback
 configuration from `/opt/trapninja/config/shadow_config.json` and
 `/opt/trapninja/config/capture_config.json`. These status files do not enable
 daemon shadow mode. Select the operating mode with `daemon start`,
-`daemon restart`, or `daemon foreground`.
+`daemon restart`, or `daemon foreground` on a direct host installation; use
+deployment `trapninja_daemon_args` for a container.
 
 ## Common Use Cases
 
@@ -237,6 +268,10 @@ Run with sudo or configure appropriate capabilities:
 sudo trapninja daemon foreground --shadow-mode
 ```
 
+That example is for a direct host installation. For the container, inspect the
+Quadlet capabilities, host mount ownership and SELinux denials instead;
+sudo does not repair a missing container capability or mount label.
+
 ### No traps received
 
 1. Verify interface name: `ip addr show`
@@ -258,4 +293,4 @@ $ sudo trapninja --debug daemon foreground --shadow-mode
 
 ---
 
-TrapNinja version: 0.10.0
+TrapNinja version: 0.13.4

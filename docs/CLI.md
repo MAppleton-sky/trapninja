@@ -7,6 +7,38 @@ parser remains only for existing automation; this reference documents the
 hierarchical interface, which is the form to use for all new commands and
 scripts.
 
+## Container CLI Contract
+
+On containerised hosts, `/usr/local/bin/trapninja` is a wrapper around
+`podman exec trapninja python -m trapninja.main`. It uses rootful Podman and
+allocates a TTY only for interactive commands. `TRAPNINJA_CONTAINER` and
+`TRAPNINJA_UNIT` select non-default container/service names.
+
+| Command | Container deployment behavior |
+|---|---|
+| `daemon start`, `stop`, `restart` without options | Calls the corresponding systemd operation |
+| Lifecycle commands with mode/logging options | Rejected; set `trapninja_daemon_args` in deployment inventory |
+| `daemon foreground` | Rejected; the foreground daemon already owns PID 1 |
+| `daemon status`, stats/config/filter/HA commands | Executes inside the running container |
+| `capture start` | Foreground exec session; stop from another terminal and finalize before recreation |
+| `cache` / `failover` commands | Redis client is not in the current image; require a separately qualified image profile |
+
+Use `sudo journalctl -u trapninja.service -f` and the mounted application logs
+for daemon output. PID 1 in daemon status is expected. Commands needing the
+control socket require a running container.
+
+All input/output paths are container paths. Host working-directory files and
+host `/tmp` are not automatically shared; use approved mounted storage for
+imports, exports and diagnostics. Arbitrary host environment variables are
+not automatically forwarded by the wrapper. See
+[filesystem boundaries](CONTAINER.md#filesystem-and-environment-boundaries).
+
+The daemon mode/foreground examples below describe the direct Python CLI on
+a development or legacy host installation, not supported wrapper invocations.
+Production modes must be set at deployment time; never start a second daemon
+inside the live container. Replay examples are lab-only and still subject to
+their safety gates.
+
 ## Quick Start
 
 ```bash
@@ -24,6 +56,7 @@ trapninja daemon status             # Check service status
 trapninja filter block-ip 10.0.0.1  # Block an IP address
 trapninja ha status                 # Check HA status
 trapninja stats summary             # View statistics
+# Lab/direct CLI only; file must be visible to the executing process
 trapninja replay run ./traps.pcap --replay-dry-run
 ```
 
@@ -160,7 +193,9 @@ was added is shown as `unknown`; restart it to populate the running version.
 
 ### Shadow/Parallel Mode Options
 
-These options are available for `start`, `restart`, and `foreground`:
+These options are available for the direct CLI's `start`, `restart`, and
+`foreground`. The production container wrapper rejects them on lifecycle
+commands; configure `trapninja_daemon_args` instead:
 
 | Option | Description |
 |--------|-------------|
@@ -172,7 +207,8 @@ These options are available for `start`, `restart`, and `foreground`:
 
 ### Foreground Mode
 
-Run in foreground for testing and debugging:
+Run in foreground on a development/legacy installation for testing and
+debugging (not through the container wrapper):
 
 ```bash
 # Basic foreground mode
@@ -215,7 +251,9 @@ trapninja daemon queue-stats
 
 ### Logging Options
 
-Available on `start`, `restart`, and `foreground` commands:
+Available on the direct CLI's `start`, `restart`, and `foreground` commands.
+For a container, configure logging at image/deployment startup; the host
+wrapper does not accept extra lifecycle arguments:
 
 ```bash
 trapninja --debug daemon start
@@ -685,7 +723,9 @@ trapninja shadow status
 trapninja shadow export
 ```
 
-To run in shadow mode, use the daemon foreground command:
+For a production container, set `trapninja_daemon_args: "--shadow-mode"` in
+deployment inventory and recreate it in an approved window. On a direct
+development/legacy installation, use:
 
 ```bash
 trapninja daemon foreground --shadow-mode

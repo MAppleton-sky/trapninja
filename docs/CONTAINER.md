@@ -4,7 +4,37 @@ TrapNinja's container image targets RHEL 8.10 x86_64 and Python 3.12. It is
 built from the repository with Podman or another OCI-compatible builder, then
 run by rootful Podman on the RHEL host. This repository provides the image
 definition and a systemd Quadlet example; image publishing and pipeline
-configuration are managed outside this repository.
+configuration are managed outside this repository. This is the current
+production deployment path; the host-virtualenv installation is legacy.
+
+## Build and deployment ownership
+
+| Layer | Owner and inputs |
+|---|---|
+| Image build | This repository's `Dockerfile`, `src/trapninja/`, `src/VERSION` and `dev/requirements-rhel8-runtime.txt` |
+| Build/publish pipeline | External Concourse/registry configuration; publish the completed image before deploying |
+| Host provisioning | Podman/Quadlet, BCC, kernel development packages, tcpdump, SELinux and firewall policy |
+| Production deployment | External `gnoa-network-assurance-automation-ansible` repository, `playbooks/trapninja/deploy_container.yaml` and its `templates/trapninja.container.j2` |
+| Runtime | systemd owns the rootful container; the host CLI wrapper executes commands inside it |
+
+The in-repository Ansible play and static Quadlet are examples, not copies of
+the external deployment pipeline. Check their image reference and settings
+before use. The external container playbook currently defaults to restarting
+changed inputs; the in-repository example defaults to no automatic restart.
+Do not assume the examples enforce the external deployment's rollout policy.
+
+From the automation repository:
+
+```bash
+bash run_playbook.sh samplicator playbooks/trapninja/deploy_container.yaml stage
+```
+
+Replace the host limit/environment appropriately. The source branch supplies
+configuration defaults; `trapninja_image` selects the already-built application.
+The current external staging default uses a mutable `:stage` tag and pulls on
+deployment. Use a reviewed version/digest for production and record the actual
+running image ID; a source branch or CLI version alone does not identify the
+image or resolved dependencies.
 
 ## What the image contains
 
@@ -41,10 +71,16 @@ OCI-compatible and does not require Docker to run.
 
 The build requires access to the pinned UBI 8 Python 3.12 image, the UBI RPM
 repositories (for `libpcap`) and PyPI or a mirror (`PIP_INDEX_URL`). Because
-Python versions are not pinned, builds on different days can differ; check
+Python dependency versions are not pinned, builds on different days can differ; check
 `/opt/trapninja-requirements.freeze` and run the SNMPv3 tests before promoting
 an image. Update the pinned base digest through a reviewed
 change after checking the new image and its advisories.
+
+An air-gapped runtime does not require an air-gapped build: build against
+approved repositories/mirrors, then deliver the finished image through the
+approved registry or OCI archive transfer. Do not install packages into a
+running production container. The old offline wheelhouse scripts belong to
+host installation/development, not this Dockerfile's build process.
 
 The build checks that the key libraries import and validates the foreground CLI
 entry point. BCC is host-provided, so the build does not import it or load an
@@ -150,10 +186,10 @@ Rootful Quadlets live in `/etc/containers/systemd/` (rootless ones use
 [Runtime notes](#runtime-notes)).
 
 Host networking lets TrapNinja see the host interfaces and avoids Docker-style
-port publishing. The container needs `NET_RAW` for packet capture. The Quadlet
-below starts with that capability only, drops all other capabilities, uses a
-read-only root filesystem, and provides writable configuration, log and
-metrics paths.
+port publishing. The Quadlet drops all capabilities, then grants `NET_RAW`,
+`SETUID` and `SETGID` for capture and tcpdump privilege dropping, plus `SYS_ADMIN`
+by default for RHEL 8 eBPF. It uses a read-only root filesystem with explicit
+writable configuration, log, metrics and capture mounts.
 
 On RHEL 8 kernels, loading eBPF programs requires `SYS_ADMIN`. This is a broad
 capability, so it is a deliberate, security-reviewed default: the Quadlets
@@ -180,6 +216,7 @@ Install the Quadlet and start the generated systemd service:
 ```bash
 sudo install -D -m 0644 deploy/podman/trapninja.container \
   /etc/containers/systemd/trapninja.container
+# Review Image= and apply the shutdown setting below before starting.
 sudo systemctl daemon-reload
 sudo systemctl start trapninja.service
 sudo systemctl status trapninja.service
@@ -211,12 +248,55 @@ generated unit or catch syntax errors:
 | `Volume=/opt/metrics:...:rw,z` | | Prometheus `.prom`/JSON metrics for the host collector |
 | `Volume=/var/lib/trapninja/captures:...:rw,z` | | Capture session pcap files and metadata |
 | `Volume=` BCC / `/lib/modules` / `/usr/src/kernels` | read-only | Host-provided eBPF toolchain |
-| `ReadOnly=true`, `Tmpfs=` | | Immutable root filesystem; writable `/run` and `/tmp` only |
+| `ReadOnly=true`, `Tmpfs=` | | Read-only root; writable `/run` and `/tmp` plus explicit persistent mounts |
 | `DropCapability=all`, `AddCapability=NET_RAW/SETUID/SETGID` | | Packet capture; `SETUID`/`SETGID` let the host `tcpdump` drop to its `tcpdump` account (uid/gid 72, created in the image) |
+| `AddCapability=SYS_ADMIN`, `Ulimit=memlock=-1:-1` | | Default RHEL 8 eBPF support; broad capability requiring approval |
 | `Volume=/usr/sbin/tcpdump:/opt/trapninja/host-bin/tcpdump:ro` | | Host `tcpdump` for `capture start` (run via the image wrapper) |
 | `Exec=` (Ansible `trapninja_daemon_args`) | | Daemon flags such as `--shadow-mode`/`--mirror-mode`, fixed at deploy time |
 | `NoNewPrivileges=true` | | Blocks privilege escalation |
 | `[Service] Restart=on-failure` | | systemd restarts the container on crash |
+| `PodmanArgs=--stop-timeout=30` | | Container SIGTERM grace period; use for the deployed RHEL Quadlet version |
+| `[Service] TimeoutStopSec=45` | | Outer systemd stop deadline, separate from Podman's grace period |
+
+### Shutdown timeout
+
+The deployed RHEL Quadlet rejected `StopTimeout=30` as an unsupported
+`[Container]` key. Pass the setting directly to Podman instead:
+
+```ini
+[Container]
+PodmanArgs=--stop-timeout=30
+
+[Service]
+TimeoutStopSec=45
+```
+
+These are entries in the existing sections, not duplicate sections or a
+complete unit. The external template preserves its optional memory limit:
+
+```jinja2
+PodmanArgs=--stop-timeout=30{% if trapninja_mem_limit %} --memory={{ trapninja_mem_limit }}{% endif %}
+```
+
+Remove the old conditional memory-only `PodmanArgs` block when using that line.
+The external deployment template includes this setting; apply it to the
+in-repository examples before deploying those. Edit the source Quadlet/template,
+never `/run/systemd/generator/trapninja.service`.
+
+Validate with `sudo /usr/libexec/podman/quadlet -dryrun`, reload systemd and check
+`sudo systemctl show trapninja.service -p ExecStart --no-pager --full` for
+`--stop-timeout=30`. The setting takes effect only when the container is
+recreated; the first stop can still use the old 10-second deadline.
+
+```bash
+sudo podman inspect trapninja --format '{{.Config.StopTimeout}}'
+```
+
+Expected: `30`. During an approved subsequent restart, require graceful shutdown
+without Podman's SIGTERM timeout warning or exit `137`. Exit `137` alongside
+that warning is evidence of forced killing, not proof of an OOM event. If
+shutdown still exceeds 30 seconds, investigate application cleanup rather than
+continually increasing the deadline.
 
 ## Operations
 
@@ -245,6 +325,7 @@ It runs `podman exec trapninja python -m trapninja.main "$@"`, so the full
 hierarchical command set in [CLI.md](CLI.md) is available, uses `sudo` when
 not run as root, and only allocates a TTY for interactive use so it works in
 scripts and pipes. Set `TRAPNINJA_CONTAINER` to use a different container name.
+Set `TRAPNINJA_UNIT` if the systemd unit has a different name.
 
 The daemon is the container's main process, owned by systemd, so lifecycle
 commands differ: `daemon start|stop|restart` (without options) are mapped to
@@ -253,6 +334,34 @@ commands differ: `daemon start|stop|restart` (without options) are mapped to
 set with `trapninja_daemon_args` in the Ansible deployment, then restart;
 `daemon foreground` is refused. `capture start` holds the `podman exec` session;
 run `capture stop` from another terminal.
+
+PID 1 in `daemon status` is expected: it is the daemon's PID inside the
+container. Host PIDs differ. The control socket is in container `/tmp`, not host
+`/tmp`; use the wrapper to query the live daemon.
+
+### Filesystem and environment boundaries
+
+CLI file arguments are evaluated inside the container. A host file in `/tmp`
+or the current working directory is not automatically visible there. Writable
+persistent paths in the standard template are:
+
+| Container path | Host backing | Lifetime |
+|---|---|---|
+| `/etc/trapninja` | Config directory | Survives recreation; contains protected credentials/config |
+| `/var/log/trapninja` | Log directory | Survives recreation |
+| `/opt/metrics` | Metrics directory | Survives recreation; host collector reads it |
+| `/var/lib/trapninja/captures` | Private capture directory | Survives recreation |
+| `/run`, `/tmp` | Container tmpfs | Lost on recreation; bounded capacity |
+
+Place approved capture imports/exports and replay inputs in a suitable mounted
+private directory; apply the command's required ownership/mode rules. Do not put
+credentials in metrics storage. Other root-filesystem paths are read-only.
+Changing mounts requires a Quadlet update and container recreation.
+
+The wrapper does not forward arbitrary host environment variables or the
+host working directory into `podman exec`. Use documented CLI options or
+explicitly approved container environment settings; exporting a variable on
+the host does not automatically change the daemon or an exec command.
 
 ### Runtime changes (block / redirect)
 
@@ -291,7 +400,7 @@ trapninja capture stop <session-id>
 trapninja capture show <session-id>
 
 # Export to a portable archive
-trapninja capture export <session-id> --output /path/to/scenario.tar
+trapninja capture export <session-id> --output /var/lib/trapninja/captures/scenario.tar
 
 # Prune and delete expired sessions
 trapninja capture prune
@@ -299,6 +408,10 @@ trapninja capture prune --apply --yes
 ```
 
 See [TRAP_CAPTURE.md](TRAP_CAPTURE.md) for complete capture documentation.
+The export path above is persistent and visible on the host at the same path
+with the standard mount. The capture controller and tcpdump run inside the
+container; stop/finalize active recordings before container recreation.
+Persistent files alone do not keep the recording process alive.
 
 ### Runtime changes
 
@@ -306,11 +419,13 @@ Consequences of writable mounts:
 
 - A compromised container process can alter its own configuration, logs, and
   capture data; this is the trade-off for live operator changes. The root
-  filesystem stays read-only and all capabilities except `NET_RAW`, `SETUID` and
-  `SETGID` are dropped.
-- Ansible must not overwrite runtime-managed files. The deployment playbook
-  only seeds missing config files (`trapninja_config_force: false`); set it
-  to `true` deliberately to reset files to the repository versions.
+  filesystem stays read-only, but the default RHEL 8 eBPF setup also retains
+  the broad `SYS_ADMIN` capability alongside `NET_RAW`, `SETUID` and `SETGID`.
+- The external deployment seeds missing defaults, preserving runtime changes,
+  but renders destinations and HA configuration when their inventory variables
+  are supplied. Coordinate Ansible authority with CLI changes and HA sync.
+  The in-repository example instead exposes `trapninja_config_force` (default
+  `false`); it is not the external playbook's configuration-management contract.
 - In an HA pair, runtime changes apply to the node they were run on unless
   config sync is configured; see [CONFIG_SYNC.md](CONFIG_SYNC.md).
 
@@ -321,6 +436,18 @@ Consequences of writable mounts:
 3. `sudo systemctl daemon-reload && sudo systemctl restart trapninja.service`.
 4. Verify with `journalctl` and the status/stats commands.
 5. To roll back, restore the previous `Image=` value and repeat step 3.
+
+For Ansible-managed hosts, change the inventory image reference and redeploy
+rather than leaving a manual Quadlet edit that the next deployment overwrites.
+The external playbook pulls even an existing tag and compares local/running
+image IDs. If a pull fails but an image exists locally, it warns and may use
+that older image; verify the running ID, not just successful deployment output.
+Back up protected persistent configuration before changes; an image rollback
+does not undo CLI/configuration edits or recreate lost runtime state.
+
+A legacy `/etc/systemd/system/trapninja.service` overrides a generated Quadlet
+unit. Migration requires approved removal of that legacy service; use the
+external playbook's `trapninja_remove_legacy_service` option deliberately.
 
 When running an HA pair, upgrade the secondary first, confirm it is healthy,
 then fail over and upgrade the primary. Do not restart both nodes together.
@@ -340,7 +467,11 @@ than setting SELinux to permissive.
 |---|---|
 | Service not generated | `daemon-reload` was run; the file ends in `.container`; run the Quadlet dry-run above |
 | `Unit trapninja.service not found` | File is not in `/etc/containers/systemd/` |
-| `could not open bpf map ... Operation not permitted` | Headers are fine; BPF needs `SYS_ADMIN` and `Ulimit=memlock=-1:-1` (deploys now default `trapninja_add_sys_admin: true`; redeploy) |
+| `unsupported key 'StopTimeout'` | Remove that key and use `PodmanArgs=--stop-timeout=30`; validate on the installed Quadlet version |
+| SIGTERM timeout followed by exit `137` | Check generated `ExecStart`, running container stop timeout and application shutdown logs |
+| Old image/code still running | Check running image ID and version; reload/recreate after changes, and review pull-failure warnings |
+| Host file not found by CLI | File must be available through a container mount; host `/tmp` and working directory are not shared |
+| `could not open bpf map ... Operation not permitted` | Check `SYS_ADMIN`, `Ulimit=memlock=-1:-1` and SELinux policy; this message alone does not prove headers are correct |
 | Falls back to Scapy | `uname -r` matches installed `kernel-devel`; BCC paths exist; consider whether `SYS_ADMIN` is approved |
 | BCC cannot find `libclang-cpp.so.17` | On RHEL 8.10, verify `/usr/lib64/llvm17/lib/libclang-cpp.so.17` and `libLLVM-17.so` exist on the host. The Quadlet's `LD_LIBRARY_PATH` must include `/opt/trapninja/host-lib64/llvm17/lib`; redeploy the Quadlet, reload systemd and restart the service. No image rebuild is needed for this search-path change |
 | BCC cannot find kernel headers or reports `chdir(.../build)` failure | Install `kernel-devel-$(uname -r)` on the host. Verify `test -d /lib/modules/$(uname -r)/build` succeeds on both host and container, including the symlink target under `/usr/src/kernels`. BCC may attempt `modprobe` as a fallback; adding it to the container does not fix a missing development tree |
@@ -367,3 +498,40 @@ than setting SELinux to permissive.
 - Validate eBPF operation and throughput on RHEL 8.10. A successful image build
   does not prove that the running kernel, SELinux policy, capabilities, headers
   or selected interface permit eBPF attachment.
+
+## Deployment acceptance checks
+
+Run read-only checks first; failure injection, reboot and traffic tests require
+staging or an approved maintenance/HA-standby window.
+
+```bash
+sudo systemctl show trapninja.service -p ActiveState -p SubState -p NRestarts -p Result
+sudo podman stats --no-stream trapninja
+trapninja daemon status
+trapninja stats summary
+trapninja metrics show
+trapninja metrics config
+sudo podman inspect trapninja --format \
+  'network={{.HostConfig.NetworkMode}} readonly={{.HostConfig.ReadonlyRootfs}} stop_timeout={{.Config.StopTimeout}}'
+sudo journalctl -u trapninja.service --no-pager -l -n 100
+```
+
+Require host networking, read-only root, the intended image/version and a
+30-second stop timeout. Check application startup logs for actual eBPF
+attachment or explicit fallback; `capture_mode=auto` and an active systemd
+unit are not readiness/forwarding proofs.
+
+| Test | Required evidence |
+|---|---|
+| Basic forwarding | Unique test traps arrive at a controlled receiver with expected content/count; counters alone do not prove UDP delivery |
+| SNMPv3 | Authorized credentials decrypt/convert; verify intended encrypted passthrough when no credentials exist and explicit failure when configured credentials fail |
+| Metrics | Files refresh in the mounted directory; host node_exporter reads them without parse errors |
+| Persistence | Approved CLI changes and finalized captures survive recreation; redeploy does not unexpectedly replace runtime-managed files |
+| Capture integration | Host tcpdump loads through the wrapper, short recording finalizes/exports and permissions remain private |
+| Lifecycle | Normal stop/restart, host reboot, image upgrade and rollback restore service and verified delivery |
+| Load/fallback | Representative bursts and deliberately tested capture fallback have measured latency, loss, duplicates and resource usage |
+| HA, when enabled | One node forwards at a time; measure destination-side gap/duplicates during approved failover; do not assume cache recovery in this image profile |
+
+Record image ID/digest, dependency freeze, host kernel/BCC versions, active
+capture mode and test results. Build imports and `systemctl is-active` are
+necessary checks, not end-to-end acceptance.

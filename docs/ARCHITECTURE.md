@@ -1,11 +1,18 @@
 # TrapNinja Architecture
 
 **Version:** 0.13.4
-**Last Updated:** November 2026
+**Last Updated:** December 2026
 
-**Feature in progress:** [Named trap capture sessions](TRAP_CAPTURE.md) describes
+**Recording and replay:** [Named trap capture sessions](TRAP_CAPTURE.md) describes
 independent production/lab recording (Phase 1), inspection/archive/retention
-(Phase 2) and the proposed later lab replay workflow.
+(Phase 2) and implemented managed lab replay (Phase 3). V3 output regeneration
+remains deferred.
+
+**Production runtime:** The application runs in an OCI image under rootful
+Podman and systemd Quadlet on RHEL 8.10 x86_64. See
+[Container Deployment](CONTAINER.md) for the build/deployment contract.
+Containerisation changes packaging, lifecycle and host integration, not the
+trap-processing pipeline or native HA arbitration.
 
 ---
 
@@ -145,6 +152,12 @@ graph TD
 ---
 
 ## C4 Container Diagram
+
+This is a logical application/component view, not an OCI-container deployment
+diagram. The Python layers run in one application container; eBPF executes in
+the host kernel. Redis is optional and absent from the current image dependency
+profile. See [Deployment Architecture](#deployment-architecture) for the
+physical runtime boundaries.
 
 ```mermaid
 graph TD
@@ -329,17 +342,22 @@ sequenceDiagram
 ## Technology Stack
 
 **Runtime & Languages:**
-- Python 3.12+ (production uses `-O`)
-- Scapy 2.5+ (packet capture and parsing)
-- BCC/eBPF (kernel-space packet acceleration; availability depends on OS/kernel packaging)
+- Python 3.12 in the OCI image; the current entrypoint is `python -m trapninja.main`,
+  without `-O` (runtime correctness must not depend on assertions)
+- Scapy (image dependency; version range resolved at build time)
+- BCC/eBPF (host-provided bindings/libraries/headers and host-kernel execution)
 
 **Data Storage:**
-- Redis 5.0.3 (Streams API for trap caching; retention trimming must remain Redis 5 compatible)
-- JSON files (configuration persistence)
+- Optional Redis 5.0.3 (not enabled or included as a Python client in the current
+  image; retention trimming must remain Redis 5 compatible)
+- JSON files in persistent host configuration/storage mounts
 
 **Infrastructure:**
-- RHEL 8/9 (production target)
-- systemd (service management)
+- RHEL 8.10 x86_64 (current container target; broader application target RHEL 8/9)
+- OCI image built from pinned UBI 8 Python 3.12 base; runtime dependencies
+  resolved from ranges and recorded in the image
+- Rootful Podman with host networking and read-only container root
+- systemd Quadlet (service management and container recreation)
 - Ansible (deployment automation, playbooks maintained in a separate repository)
 
 **Networking:**
@@ -740,6 +758,9 @@ trapninja/
 │
 ├── config.example/                   # EXAMPLE CONFIGURATIONS
 │
+├── Dockerfile                        # OCI image build (application + runtime dependencies)
+├── .dockerignore                     # Restricts image build inputs; excludes runtime config/tests
+├── deploy/                           # Example Podman Quadlet and Ansible artifacts
 ├── pyproject.toml                    # Python packaging (pip install)
 ├── pytest.ini                        # Test configuration
 ├── MANIFEST.in                       # Package manifest
@@ -925,11 +946,13 @@ Per-IP, per-OID, and per-destination statistics collection.
 
 ### What Gets Deployed
 
-Only the contents of `src/` are deployed to the target system:
+The Dockerfile copies `src/trapninja/` and `src/VERSION` into the image.
+Python dependencies and libpcap are installed during image build. The container
+entrypoint is `python -m trapninja.main daemon foreground`; no host Python
+virtualenv or source installation is needed:
 
 ```
-/opt/trapninja/               # trapninja_dest
-├── trapninja.py              # Entry point
+/opt/trapninja/               # Inside the read-only image
 ├── VERSION                   # Version file
 ├── trapninja/                # Python package
 │   ├── cache/                # Caching module
@@ -942,6 +965,11 @@ Only the contents of `src/` are deployed to the target system:
 │   └── *.py                  # Top-level modules
 └── (runtime configuration supplied separately)
 ```
+
+The build context excludes runtime configuration, tests and documentation.
+The external deployment obtains defaults from the selected source branch and
+supplies configuration on the host; the image reference independently selects
+the executable application release.
 
 ### Configuration Directory
 
@@ -959,9 +987,11 @@ Site-specific configurations are stored separately, normally under `/etc/trapnin
 ├── ha_config.json            # HA settings
 ├── cache_config.json         # Redis cache settings
 ├── capture_config.json       # Fragment reassembly settings
+├── capture_sessions.json     # Independent recording limits and storage paths
 ├── shadow_config.json        # Shadow mode settings
 ├── listen_ports.json         # UDP ports to listen on
 ├── metrics_config.json       # Metrics output and labels
+├── snmpv3_credentials.json   # Protected node-local credentials, when provisioned
 └── diagnostics_config.json  # Optional pipeline timing
 ```
 
@@ -977,21 +1007,70 @@ Site-specific configurations are stored separately, normally under `/etc/trapnin
 | `dev/` | Development files | No |
 | `docs/` | Documentation | No |
 
+The table describes source ownership; only the package and VERSION are copied
+into the current image. Shipped `src/config/` defaults are deployment inputs,
+not image content.
+
+### Host and Container Filesystem
+
+| Path inside container | Host relationship | Lifecycle |
+|---|---|---|
+| `/opt/trapninja` | Application image | Replaced on image upgrade |
+| `/etc/trapninja` | Read-write host config mount | Persistent; protects credentials and live rules |
+| `/var/log/trapninja` | Read-write host log mount | Persistent |
+| `/opt/metrics` | Read-write host metrics mount | Persistent; node_exporter reads host files |
+| `/var/lib/trapninja/captures` | Private read-write host capture mount | Persistent files; controllers are not persistent processes |
+| `/run`, `/tmp` | Container tmpfs | Lost on recreation; PID/version metadata and control socket are local |
+| BCC, shared libraries, kernel trees and tcpdump | Read-only host mounts | Host-managed runtime dependencies |
+
+Host networking shares interfaces and firewall policy, not the host filesystem.
+CLI input/output paths must exist inside a mount or container filesystem.
+No host directory is shared merely because a command names it.
+
 ### Deployment Automation
 
 Production deployment automation is maintained outside this repository. This
-repository provides the Python package, example configuration, and offline
-package scripts; consult the deployment repository for authoritative playbooks,
-inventory, and service templates.
+repository provides the Dockerfile, Python package, example configuration and
+sample Quadlets. The external automation repository owns the production
+`deploy_container.yaml` playbook, inventory and container template; external
+Concourse/registry configuration owns image publishing.
+
+The external container deployment pulls the image, seeds missing configuration,
+renders inventory-managed destinations/HA settings, installs the host CLI
+wrapper and generates `trapninja.service` from the Quadlet. Changed inputs
+restart by default there; the in-repository sample playbook defaults to no
+automatic restart. HA rollout must explicitly target one node at a time.
+See [Build and deployment ownership](CONTAINER.md#build-and-deployment-ownership).
+
+### Service Lifecycle and Control
+
+systemd owns the container, and the daemon is PID 1 inside it. The host
+`trapninja` wrapper uses `podman exec` for status/configuration/statistics commands
+so they share the daemon's control socket and mounts. Bare `daemon start`,
+`stop` and `restart` map to systemd; their options and `daemon foreground` are
+rejected by the wrapper. Set daemon mode options in `trapninja_daemon_args`
+and recreate the container.
+
+The external template passes `--stop-timeout=30` through `PodmanArgs` and sets
+systemd `TimeoutStopSec=45`. These are distinct deadlines; the installed RHEL
+Quadlet does not support the `StopTimeout` key. Queue/subsystem cleanup must
+finish without forced killing. Container recreation resets in-memory queues,
+statistics and tmpfs, not the persistent files. See
+[Shutdown timeout](CONTAINER.md#shutdown-timeout).
 
 ### Air-Gapped Deployment
 
 For systems without internet access:
 
-1. **On build machine**: Download packages using `dev/scripts/download-packages.sh`
-2. **Transfer**: Copy packages and `src/` directory to target
-3. **On target**: Install packages using `dev/scripts/install-packages.sh`
-4. **Deploy**: Copy `src/` contents to `/opt/trapninja/`
+1. Build the image on an approved builder with access to UBI RPM and Python
+   package repositories/mirrors; record the dependency freeze and image digest.
+2. Publish to an approved reachable registry or transfer an OCI image archive.
+3. Provision host packages/headers through approved host repositories.
+4. Deploy the prepared image, host configuration and Quadlet without runtime
+   package installation.
+
+The offline wheelhouse scripts and source-copy workflow apply to the separate
+legacy host installation or development/recovery, not to the current Dockerfile.
 
 ---
 
@@ -1067,6 +1146,32 @@ These are engineering goals, not published benchmark results or availability gua
 
 ## Deployment Architecture
 
+Each HA node has its own rootful Podman application container:
+
+```mermaid
+flowchart LR
+    NE["Network elements"] -->|"UDP traps; host interfaces"| App
+    subgraph Host["RHEL host"]
+        Systemd["systemd + Quadlet"] -->|"owns lifecycle"| Podman["rootful Podman"]
+        Podman --> App["TrapNinja OCI container<br/>Python daemon PID 1<br/>host networking; read-only root"]
+        Kernel["Host kernel + eBPF"] -->|"capture"| App
+        Toolchain["Host BCC / libraries / headers / tcpdump"] -->|"read-only mounts"| App
+        Config["Host /etc/trapninja"] <-->|"read-write mount"| App
+        Data["Host logs / metrics / captures"] <-->|"read-write mounts"| App
+        Wrapper["Host CLI wrapper"] -->|"podman exec; container control socket"| App
+        Exporter["Host node_exporter"] -->|"reads .prom files"| Data
+    end
+    App -->|"UDP forwarding"| NMS["Monitoring destinations"]
+    App <-->|"authenticated HA TCP"| Peer["Peer host's TrapNinja container"]
+    Exporter -->|"scraped by"| Prom["Prometheus"]
+```
+
+Host networking does not provide VIP ownership, firewall provisioning or
+automatic peer arbitration. The following HA topology is illustrative:
+addresses/VIP routing are site-managed, Redis/cache are optional, and the
+current image profile does not support Redis-backed replay without a rebuilt
+dependency profile.
+
 ```mermaid
 graph TD
     subgraph ProductionCluster ["Production HA Cluster"]
@@ -1131,8 +1236,8 @@ graph TD
 | IP Address | 10.234.83.133 | 10.234.83.134 |
 | HA Priority | 150 (higher) | 100 (lower) |
 | HA Mode | primary | secondary |
-| Redis | localhost:6379 | localhost:6379 |
-| Cache Retention | 2 hours | 2 hours |
+| Redis | Optional; absent from current image profile | Optional; absent from current image profile |
+| Cache Retention | 2-hour default only when cache is enabled | 2-hour default only when cache is enabled |
 
 ---
 
@@ -1145,7 +1250,12 @@ graph TD
 | Disk | 10 GB | 50+ GB (for cache) |
 | Network | 1 Gbps | 10 Gbps |
 | OS | RHEL 8/9 | RHEL 8/9 |
-| Python | 3.12+ | Python 3.12 with `-O` in production |
+| Python | 3.12 inside image | Current container entrypoint does not enable `-O` |
+
+Container hosts additionally need Podman/Quadlet, BCC, matching running-kernel
+headers, tcpdump, mounted writable storage and approved SELinux/capability
+settings. Image build success does not validate host eBPF attachment or actual
+destination delivery. See [Deployment acceptance checks](CONTAINER.md#deployment-acceptance-checks).
 
 Resource figures are planning recommendations, not measured minimums; validate
 them with representative deployment loads.
@@ -1170,16 +1280,21 @@ Use `trapninja --help` for a category overview or `trapninja <category> --help` 
 
 ### `daemon` — Service Control
 
+Container production uses the wrapper contract:
+
 ```
-trapninja daemon start [--interface IF] [--ports PORTS] [--shadow-mode] [--mirror-mode] [--parallel] [--log-level LEVEL]
+trapninja daemon start
 trapninja daemon stop
 trapninja daemon restart
 trapninja daemon status
-trapninja daemon foreground
-trapninja --debug daemon foreground  # Enable debug logging
 trapninja daemon config [--validate]
 trapninja daemon queue-stats
 ```
+
+The direct Python CLI additionally supports lifecycle options and foreground
+debugging for development/legacy installations. The production wrapper rejects
+those invocations; set `trapninja_daemon_args` and follow journald/application
+logs. See [CLI.md](CLI.md#container-cli-contract).
 
 ---
 
@@ -1318,7 +1433,9 @@ trapninja shadow status
 trapninja shadow export
 ```
 
-Shadow and mirror modes are started via `trapninja daemon start --shadow-mode` or `--mirror-mode`.
+Container shadow/mirror modes are selected by deployment `trapninja_daemon_args`.
+Direct development/legacy installations support `daemon start --shadow-mode`
+or `--mirror-mode`; the container wrapper does not.
 
 ---
 
@@ -1396,6 +1513,7 @@ ASN1_OID = 0x06
 | [SHADOW_MODE.md](SHADOW_MODE.md) | Shadow/mirror mode |
 | [SNMPV3_CREDENTIALS.md](SNMPV3_CREDENTIALS.md) | SNMPv3 setup |
 | [INSTALL.md](INSTALL.md) | Installation instructions |
+| [CONTAINER.md](CONTAINER.md) | OCI build, host integration, lifecycle, upgrade and acceptance |
 | [USER_GUIDE.md](USER_GUIDE.md) | Operations guide |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Problem diagnosis |
 

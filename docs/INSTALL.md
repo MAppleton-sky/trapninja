@@ -4,15 +4,16 @@ This guide covers production deployment on RHEL 8.10 and development or recovery
 installation on compatible systems. **Production deployment is performed by the
 Ansible playbook; do not manually `pip install` into the system Python.**
 
-For the OCI image and rootful Podman deployment path, see
-[CONTAINER.md](CONTAINER.md).
+The current production path is an OCI image managed by rootful Podman and
+systemd Quadlet. [CONTAINER.md](CONTAINER.md) is authoritative for image build,
+host requirements, mounts, security settings and acceptance checks.
 
 ## Production Deployment (Ansible)
 
 Run the wrapper from the `gnoa-network-assurance-automation-ansible` checkout:
 
 ```bash
-bash run_playbook.sh samplicator playbooks/trapninja/deploy_code.yaml stage
+bash run_playbook.sh samplicator playbooks/trapninja/deploy_container.yaml stage
 ```
 
 Arguments are the inventory host-group limit, playbook path, and inventory
@@ -21,39 +22,54 @@ password. The playbook then asks which TrapNinja branch or tag to deploy; press
 Enter to use the branch configured for that inventory, or enter a specific
 release branch/tag.
 
-The playbook performs the production installation:
+Build/publish the image first and provision the host with
+`playbooks/trapninja/trapninja-container-host-packages.yml`. The application
+playbook installs the CLI wrapper, seeds missing configuration, renders
+inventory-managed destinations/HA configuration when supplied, validates the
+Quadlet, pulls the image and manages the generated service.
 
-- Installs Python 3.12 and creates the dedicated environment at
-    `/opt/trapninja-venv/`.
-- Transfers the RHEL 8.10 x86_64 wheelhouse from the selected TrapNinja branch,
-    verifies `SHA256SUMS`, and installs `requirements.lock` with `--no-index`.
-- Checks the Python version, dependency consistency, and required imports.
-- Deploys application source to `/opt/trapninja/`, configuration to
-    `/etc/trapninja/`, the CLI wrapper, and the systemd service.
-- Records the deployed branch, Python version, and dependency-lock checksum in
-    `/opt/trapninja/.deployed_version`.
+Python 3.12 and Python dependencies are inside the image. No host virtualenv,
+wheelhouse installation or `/opt/trapninja/.deployed_version` is required.
+The selected source branch supplies configuration defaults; `trapninja_image`
+selects the executable application. Verify they are appropriate for the same
+release. Record the image digest and the image's resolved dependency freeze.
 
-Redis caching is disabled in the current runtime profile. The playbook does not
-upgrade or replace the host's Redis Server 5.0.3 packages. BCC, libpcap, and
-matching kernel support are host prerequisites managed by the site's base
-provisioning, not installed by this application playbook.
+Redis caching is disabled and its Python client is absent from the current
+image. BCC, matching kernel headers, host shared libraries and tcpdump remain
+host prerequisites; libpcap is installed in the image.
 
-After deployment, verify the managed interpreter and daemon status:
+After deployment, verify:
 
 ```bash
-/opt/trapninja-venv/bin/python --version
-/opt/trapninja-venv/bin/python -m pip check
+sudo systemctl status trapninja.service
+sudo podman exec trapninja python --version
+sudo podman exec trapninja python -m pip check
 trapninja daemon status
-cat /opt/trapninja/.deployed_version
+trapninja stats summary
+sudo podman inspect trapninja --format '{{.Image}}'
 ```
 
 `trapninja daemon status` shows both the installed CLI version and the version
-recorded by the running daemon. If the running version is `unknown`, restart the
-daemon once with the newly deployed code so it writes runtime version metadata.
+recorded by the running daemon. If the running version is `unknown`, investigate
+the image/runtime metadata and use an approved standby/maintenance restart
+with the intended image.
 
-For an upgrade or rollback, rerun the same playbook and select the desired
-branch/tag at its prompt. The wheelhouse and application source are taken from
-that same branch/tag.
+For an upgrade or rollback, select the desired image in deployment inventory
+and rerun the container playbook. The current external playbook defaults
+`trapninja_restart_service` to `true`; changed image/Quadlet/managed configuration
+can restart the service. Limit deployment to the secondary first in an HA pair.
+See [upgrade and rollback](CONTAINER.md#upgrade-and-rollback).
+
+A legacy `/etc/systemd/system/trapninja.service` can shadow the generated unit.
+Migration must explicitly approve stopping/removing it with the external
+playbook's `trapninja_remove_legacy_service` option. Do not run both deployments.
+
+### Legacy Host Installation
+
+`playbooks/trapninja/deploy_code.yaml` is the previous host-virtualenv workflow:
+it deploys source to `/opt/trapninja`, uses `/opt/trapninja-venv`, and installs
+the locked offline wheelhouse. Those paths and package scripts apply only to
+that separate installation, not to the OCI image.
 
 ### Optional Named Capture Sessions (0.12.0)
 
@@ -72,6 +88,12 @@ Before enabling this feature, update the separate deployment repository to:
   checksum/finalization time. Stop the old unit before restarting an interrupted
   recording; automatic restart must not silently create a replacement scenario.
 
+The container template already mounts host tcpdump and capture storage. Use the
+container CLI wrapper for interactive recording; `capture start` holds its exec
+session. Archives and input files must be visible inside the container, and
+recording processes cannot survive container recreation. See
+[capture sessions](CONTAINER.md#capture-sessions).
+
 Qualify privileges, VLAN/fragment capture and impact on live forwarding under
 representative load on RHEL before production use. No new Python dependency or
 BCC binding is required for recording. Phase 2 inspection/archives/retention
@@ -79,7 +101,8 @@ also require no new Python dependency. Deploy `retention_days: 0` unless an
 age-based policy is approved, provision private archive/staging capacity and
 approved SFTP/SCP transfer, and run pruning only through explicitly approved
 operator automation. There is no automatic deletion worker. Managed lab-session
-replay remains outside Phases 1/2.
+replay is implemented separately in Phase 3 and must run on isolated lab
+infrastructure.
 
 ## Development or Manual Recovery Installation
 
@@ -415,8 +438,9 @@ python3.12 -c "from cryptography.fernet import Fernet; print('OK')"
 
 ## Updating
 
-For production, rerun the Ansible deployment workflow at the start of this
-guide, selecting the required branch/tag. Do not upgrade individual production
+For production, rerun the container deployment workflow at the start of this
+guide with the required image reference and compatible configuration source.
+Do not upgrade individual production
 dependencies with `pip`. For HA upgrades from 0.8.8 or earlier, provision the
 shared secret and TLS configuration first and coordinate both peers; see
 [HA upgrade compatibility](HA.md#upgrade-compatibility).
@@ -433,6 +457,14 @@ sudo systemctl restart trapninja
 ```
 
 ## Uninstalling
+
+For the container deployment, stop the service in an approved window and remove
+the Quadlet through the deployment process, then reload systemd. Generated units
+are not disabled with `systemctl disable`. Retain protected configuration,
+captures and logs unless their deletion is separately approved; removing the
+image/container is not a host Python-package uninstall.
+
+The following commands apply only to a legacy/development host installation:
 
 ```bash
 # Stop service

@@ -14,10 +14,12 @@ Use the installed TrapNinja entry point for operator commands:
 trapninja <category> <command> [options]
 ```
 
-Production binaries and dependencies are deployed by Ansible from the
-air-gapped, locked wheelhouse; do not install packages with pip on production
-servers. See [INSTALL.md](INSTALL.md). New scripts and procedures should use
-the hierarchical subcommand interface.
+Production runs in an Ansible-managed OCI image under rootful Podman/systemd
+Quadlet. The host entry point executes CLI commands inside the container;
+Python and dependencies are image-owned. Do not install packages with pip on
+production servers. See [INSTALL.md](INSTALL.md) and
+[CONTAINER.md](CONTAINER.md). New scripts and procedures should use the
+hierarchical subcommand interface.
 
 ---
 
@@ -26,7 +28,7 @@ the hierarchical subcommand interface.
 ### Starting the Service
 
 ```bash
-# Start as daemon
+# Start the systemd-managed container
 trapninja daemon start
 
 # Check status
@@ -46,6 +48,12 @@ snmptrap -v 2c -c public localhost:162 "" .1.3.6.1.6.3.1.1.5.1
 trapninja stats summary
 ```
 
+Use a controlled test source and destination in staging or an approved window.
+`snmptrap` is an external host/test-tool prerequisite, not an image dependency.
+A localhost test may not traverse the configured capture interface; send through
+the actual network path and verify receiver-side content/count. Statistics alone
+do not establish destination delivery.
+
 ---
 
 ## Service Management
@@ -54,12 +62,17 @@ trapninja stats summary
 
 | Command | Description |
 |---------|-------------|
-| `daemon start` | Start as background daemon |
-| `daemon stop` | Stop the daemon |
-| `daemon restart` | Stop then start |
+| `daemon start` | Start the systemd-managed container |
+| `daemon stop` | Stop the systemd-managed container |
+| `daemon restart` | Recreate the container through systemd |
 | `daemon status` | Show service status and statistics |
-| `daemon foreground` | Run in foreground (for debugging) |
-| `--debug daemon foreground` | Run with verbose debug logging (global option precedes the command) |
+| `daemon foreground` | Direct development/legacy CLI only; rejected by the production wrapper |
+| `--debug daemon foreground` | Direct development/legacy debugging only |
+
+The production wrapper rejects options on `daemon start/stop/restart`; select
+mode/logging options in deployment inventory with `trapninja_daemon_args`.
+Use `sudo journalctl -u trapninja.service -f` to follow the managed daemon.
+PID 1 in status is normal inside a container.
 
 ### Shadow/Parallel Mode (Testing)
 
@@ -71,16 +84,14 @@ Run TrapNinja alongside an existing trap receiver for testing:
 | `--mirror-mode` | Capture and forward in parallel (duplicates) |
 | `--parallel` | Force sniff capture for coexistence |
 
-```bash
-# Start daemon in shadow mode (observe only)
-trapninja daemon start --shadow-mode
-
-# Start daemon in mirror mode
-trapninja daemon start --mirror-mode
-
-# Foreground testing with debug output
-trapninja --debug daemon foreground --shadow-mode
+```yaml
+# Deployment inventory: observe only
+trapninja_daemon_args: "--shadow-mode"
 ```
+
+Deploy to the approved test/standby node and recreate its container. Mirror
+mode uses `--mirror-mode` and can duplicate alarms; do not enable it against
+live destinations without approval.
 
 See [SHADOW_MODE.md](SHADOW_MODE.md) for detailed documentation.
 
@@ -96,6 +107,10 @@ Key values to check:
 - **HA State**: PRIMARY (forwarding) or SECONDARY (standby)
 - **Queue depth**: Current backlog (should be near 0 normally)
 
+An active process does not prove successful capture or destination delivery.
+Check actual eBPF/fallback startup logs and the
+[deployment acceptance checks](CONTAINER.md#deployment-acceptance-checks).
+
 ### Log Files
 
 | Log      | Location                           | Purpose                 |
@@ -107,6 +122,12 @@ View recent logs:
 ```bash
 tail -f /var/log/trapninja/trapninja.log
 ```
+
+Configuration, logs, metrics and capture files are host-backed mounts.
+Container `/run` and `/tmp`, in-memory queues and live counters reset on
+recreation. CLI file arguments must name files visible inside the container;
+host `/tmp` and the current working directory are not shared automatically.
+See [filesystem boundaries](CONTAINER.md#filesystem-and-environment-boundaries).
 
 ---
 
@@ -685,8 +706,8 @@ listeners when the configured ports change.
 # Check if port is in use
 netstat -ulnp | grep 162
 
-# Run in foreground for errors
-trapninja --debug daemon foreground
+# Inspect the systemd-managed container and application logs
+sudo journalctl -u trapninja.service --no-pager -l -n 100
 ```
 
 ### No Traps Received
@@ -718,8 +739,8 @@ trapninja filter list-blocked-ips
 # Check capture mode
 trapninja daemon status | grep -i capture
 
-# Start with debug output (global option before the category)
-sudo trapninja --debug daemon start
+# Inspect container resource usage without restarting
+sudo podman stats --no-stream trapninja
 ```
 
 ### HA Issues

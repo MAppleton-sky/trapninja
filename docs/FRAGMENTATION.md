@@ -45,6 +45,14 @@ Fragment 3: [IP Header (offset>0, MF=0)] [NO UDP HDR] [Data part 3]
 
 ## Configuration
 
+Container capture uses the host interfaces and kernel through host networking;
+it does not add a bridge MTU or port-publishing layer. Reassembly still follows
+the selected socket/sniff/eBPF path. Qualify large/fragmented and VLAN-tagged
+traps on the actual RHEL interface and fallback path; a successful image build
+or BCC import does not establish fragment delivery. Configure the host-mounted
+`/etc/trapninja/capture_config.json` and apply startup settings with an approved
+container restart. See [CONTAINER.md](CONTAINER.md#deployment-acceptance-checks).
+
 ### Fragment Reassembly Configuration
 
 Fragment reassembly is enabled by default unless explicitly disabled in

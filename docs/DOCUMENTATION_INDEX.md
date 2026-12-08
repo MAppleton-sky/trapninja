@@ -1,15 +1,18 @@
 # TrapNinja Documentation Index
 
-**Last Updated**: 2026-11-16
+**Last Updated**: 2026-12-08
 **TrapNinja Version**: 0.13.4 (Beta)
 
 Current application references live here. Root README/contributor guidance,
 the historical development changelog, and the separate TrapDojo design documents
 are maintained alongside them. The old `documentation/` directory was consolidated here.
 
-Current-reference entries below were checked against 0.10.0 source and the
-registered CLI. Deployment-specific Ansible details still require verification
-in the separate automation repository; design targets are not runtime guarantees.
+Current deployment references describe the 0.13.4 OCI image, rootful Podman
+and systemd Quadlet, including the external container playbook/wrapper contract.
+[CONTAINER.md](CONTAINER.md) is authoritative for build, mounts, host integration,
+lifecycle and acceptance checks. Legacy host-virtualenv instructions are
+labelled separately. This documentation update is not runtime certification;
+validate the exact image and host, and treat design targets as targets.
 
 ---
 
@@ -21,8 +24,8 @@ in the separate automation repository; design targets are not runtime guarantees
 |----------|---------|--------|
 | [USER_GUIDE.md](USER_GUIDE.md) | Primary user guide with modern CLI syntax | ✅ Current |
 | [CLI.md](CLI.md) | Complete CLI reference for all commands | ✅ Current |
-| [INSTALL.md](INSTALL.md) | Installation and deployment guide | ✅ Current |
-| [CONTAINER.md](CONTAINER.md) | OCI image and Podman deployment on RHEL 8.10 | ✅ Current |
+| [INSTALL.md](INSTALL.md) | Production container deployment; separate legacy/development installation | ✅ Current |
+| [CONTAINER.md](CONTAINER.md) | OCI build, host integration, Quadlet lifecycle, rollback and acceptance | ✅ Current |
 | [CONFIG.md](CONFIG.md) | Configuration file reference | ✅ Current |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Problem diagnosis guide | ✅ Current |
 
@@ -32,7 +35,7 @@ in the separate automation repository; design targets are not runtime guarantees
 |----------|---------|--------|
 | [HA.md](HA.md) | High Availability configuration | ✅ Current |
 | [CACHE.md](CACHE.md) | Redis caching and replay | ✅ Current |
-| [FAILOVER_REPLAY.md](FAILOVER_REPLAY.md) | Automatic gap replay | ✅ Current |
+| [FAILOVER_REPLAY.md](FAILOVER_REPLAY.md) | Optional cache-backed gap replay; unavailable in current image profile | ✅ Current |
 | [REPLAY.md](REPLAY.md) | Capture-file replay and production safety gate | ✅ Current |
 | [CONFIG_SYNC.md](CONFIG_SYNC.md) | HA configuration synchronisation | ✅ Current |
 | [GRANULAR_STATS.md](GRANULAR_STATS.md) | Statistics system details | ✅ Current |
@@ -50,7 +53,7 @@ in the separate automation repository; design targets are not runtime guarantees
 
 | Document | Purpose | Status |
 |----------|---------|--------|
-| [TRAP_CAPTURE.md](TRAP_CAPTURE.md) | Named device-test recordings and safe lab replay | Phases 1/2 implemented; managed replay proposed |
+| [TRAP_CAPTURE.md](TRAP_CAPTURE.md) | Named device-test recordings and safe lab replay | Phases 1/2/3 implemented; v3 output regeneration deferred |
 
 ### Architecture
 
@@ -109,9 +112,10 @@ See [refactoring/CODE-REVIEW-REFACTORING-ANALYSIS.md](refactoring/CODE-REVIEW-RE
 ### For Users
 
 1. [INSTALL.md](INSTALL.md) → Installation
-2. [USER_GUIDE.md](USER_GUIDE.md) → Daily operations
-3. [CLI.md](CLI.md) → Command reference
-4. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) → Problem solving
+2. [CONTAINER.md](CONTAINER.md) → Build, deployment and acceptance
+3. [USER_GUIDE.md](USER_GUIDE.md) → Daily operations
+4. [CLI.md](CLI.md) → Command reference and container wrapper
+5. [TROUBLESHOOTING.md](TROUBLESHOOTING.md) → Problem solving
 
 ### For Developers
 
@@ -129,6 +133,7 @@ docs/
 ├── USER_GUIDE.md                   # Primary user guide
 ├── CLI.md                          # CLI reference
 ├── INSTALL.md                      # Installation guide
+├── CONTAINER.md                    # OCI build, Quadlet and container operations
 ├── CONFIG.md                       # Configuration reference
 ├── TROUBLESHOOTING.md              # Problem diagnosis
 ├── ARCHITECTURE.md                 # Architecture, design, directory structure, deployment

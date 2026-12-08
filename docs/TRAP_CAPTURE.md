@@ -2,7 +2,7 @@
 
 **Status:** Phases 1/2 and managed Phase 3 replay implemented; v3 output regeneration deferred
 
-**Date:** 2026-11-19
+**Date:** 2026-12-08
 
 **Baseline:** TrapNinja 0.10.0
 
@@ -13,6 +13,39 @@ described in [Phase 1](#phase-1-implementation-0110) and
 [Phase 2](#phase-2-implementation-0120) and
 [Phase 3](#phase-3-implementation-0130). The target v3 test-identity output mode
 remains deferred by operator agreement; current managed replay converts v3 to v2c.
+
+## Container Operations
+
+The host wrapper runs capture commands inside the running TrapNinja container.
+The deployed template mounts host tcpdump read-only and the image wrapper
+supplies host libraries plus the tcpdump account needed for privilege dropping.
+Qualify that host/image integration; image imports alone do not test it.
+
+Capture storage is mounted read-write at `/var/lib/trapninja/captures` with
+private ownership/modes. The controller remains foreground in its `podman exec`
+session; issue stop/status from another wrapper invocation. Active controllers
+and tcpdump cannot survive container recreation: stop and finalize recordings
+before upgrade/restart. Failed/interrupted persistent files are not completed
+recordings.
+
+Archive import/export paths are container paths. Use approved private mounted
+storage, for example:
+
+```bash
+trapninja capture export <session-id> \
+  --output /var/lib/trapninja/captures/scenario.tar
+```
+
+With the standard mount the archive is visible at that host path. A path in host
+`/tmp` or an arbitrary host home directory is not automatically available.
+Set capture `metrics_directory` to a mounted directory readable by the host
+collector, normally `/opt/metrics`; the application default differs.
+
+Unattended recording needs separately reviewed supervision of the foreground
+exec/controller and its child. The daemon Quadlet is not a detached recording
+service. Managed replay remains lab-only with separate profiles/credentials
+and egress restrictions, not a task to inject into the live container.
+See [CONTAINER.md](CONTAINER.md#capture-sessions) and [REPLAY.md](REPLAY.md).
 
 ## Phase 1 Implementation (0.11.0)
 

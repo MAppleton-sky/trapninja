@@ -4,6 +4,18 @@ The TrapNinja cache system provides Redis-based trap buffering with rolling rete
 
 ## Overview
 
+**Current container profile:** Redis caching is disabled, and the image's
+runtime requirements do not include the Python Redis client. The following
+sections describe the optional application capability, not an enabled feature
+of that image. Adding a server or changing JSON alone is insufficient: build
+and qualify a reviewed image dependency profile before enabling it. Do not
+install packages into the running container. See [CONTAINER.md](CONTAINER.md).
+
+With host networking, `localhost:6379` refers to the host network namespace.
+Redis storage is independently provisioned and is not made persistent by
+TrapNinja's mounts. Use approved host repositories for Redis provisioning and
+retain Redis 5.0.3 compatibility.
+
 When enabled and Redis is available, the cache stores processed traps in Redis
 Streams for a rolling retention window. Operators can request replay for a
 time range, but caching and replay do not guarantee recovery of every trap.
@@ -83,8 +95,10 @@ redis-cli ping  # Should return PONG
 
 ### Python Redis Package
 
-The Redis client dependency is installed through the deployment package set;
-production hosts are air-gapped and should not install packages at runtime.
+An enabled cache deployment must include the Redis client in its image build
+dependency set. It is absent from the current container profile. The legacy
+host installation uses its own deployment package set; neither production
+model should install packages at runtime.
 
 TrapNinja targets Redis 5.0.3 semantics. Do not use Redis 6.2+ commands such as
 `XTRIM MINID` in operational procedures.

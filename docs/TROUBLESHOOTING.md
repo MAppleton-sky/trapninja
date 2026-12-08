@@ -5,7 +5,8 @@
 This guide covers common issues encountered with TrapNinja and their solutions. Issues are organized by symptom for easy navigation.
 
 Use the configuration and metrics directories selected for your deployment;
-examples use `/etc/trapninja/` and `/var/log/trapninja/metrics/`.
+the container deployment normally uses `/etc/trapninja/` and `/opt/metrics/`.
+Later default-path examples must be adjusted to `trapninja metrics config`.
 Sections explicitly marked with old fixed versions are historical context,
 not evidence that the same cause applies to a current incident. Tools under
 `dev/` run from a development checkout; they are not deployed to production.
@@ -16,15 +17,40 @@ not evidence that the same cause applies to a current incident. Tools under
 # Check service status
 trapninja daemon status
 
-# Run in foreground with debug logging
-trapninja --debug daemon foreground
+# Check systemd/container lifecycle and resources
+sudo systemctl show trapninja.service -p ActiveState -p SubState -p NRestarts -p Result
+sudo podman stats --no-stream trapninja
+sudo journalctl -u trapninja.service --no-pager -l -n 100
 
 # Check log file
 tail -f /var/log/trapninja/trapninja.log
 
 # Monitor metrics
-grep trapninja /var/log/trapninja/metrics/trapninja_metrics.prom
+trapninja metrics config
+trapninja metrics show
 ```
+
+## Container-Specific Diagnostics
+
+The host CLI uses `podman exec`; the daemon/control socket and PID are inside
+the container. PID 1 is expected. Do not use `daemon foreground` or lifecycle
+mode flags through the wrapper; configure deployment-time daemon arguments
+instead. Direct foreground examples later in this guide are development/legacy
+diagnostics, not a way to debug the running production container.
+
+| Symptom | Check |
+|---|---|
+| Unit missing or wrong service runs | Quadlet dry-run, `systemctl cat trapninja.service`, and a legacy `/etc/systemd/system/trapninja.service` shadowing the generator |
+| SIGTERM timeout / exit `137` | Use `PodmanArgs=--stop-timeout=30`, not unsupported `StopTimeout`; verify generated command and actual container timeout |
+| Service active but no traps | Actual capture-mode startup logs, host interface/firewall, BCC libraries, matching kernel headers and approved capabilities |
+| Permission denied | Host directory modes/owners and SELinux AVC events; do not disable enforcing or relabel system-library/kernel directories |
+| Metrics absent | Configured directory is writable/mounted and matches host collector path; inspect application export errors |
+| CLI input/output missing | Host `/tmp` and working directory are not container paths; use approved mounted storage |
+| Wrong release after deployment | Compare image IDs, CLI/running version and pull warnings; a mutable tag can change independently of the version string |
+
+See [container troubleshooting](CONTAINER.md#troubleshooting) and
+[shutdown timeout](CONTAINER.md#shutdown-timeout). The longer timeout is not
+a substitute for proving clean shutdown and destination-side delivery.
 
 ---
 
@@ -78,16 +104,19 @@ trapninja daemon start
 
 2. **Permission issues on socket file**:
    ```bash
-   ls -la /tmp/trapninja_control.sock
+   sudo podman exec trapninja ls -la /tmp/trapninja_control.sock
    # Should show owner as the user running the daemon
    ```
 
 3. **Old socket file lingering**:
    ```bash
-   # Only after confirming the daemon is stopped; do not unlink a live socket
-   rm -f /tmp/trapninja_control.sock
-   trapninja daemon start
+   # Container recreation replaces its temporary control-socket filesystem.
+   # Only in an approved maintenance/standby window:
+   trapninja daemon restart
    ```
+
+   On a legacy host installation only, check host `/tmp` after confirming the
+   daemon is stopped. Never unlink a live control socket.
 
 **Diagnostics**:
 ```bash

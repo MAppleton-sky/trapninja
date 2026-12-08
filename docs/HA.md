@@ -6,6 +6,25 @@ TrapNinja supports High Availability (HA) clustering with automatic failover for
 
 ## Architecture
 
+### Container Runtime
+
+Each node runs one systemd-managed rootful Podman container with host
+networking. HA still uses native authenticated TCP, not container orchestration
+or Redis arbitration. Configure host firewall rules and node-local interfaces;
+container networking does not provision a VIP or peer reachability.
+
+Certificate/key/CA paths must be readable inside the container, normally under
+protected `/etc/trapninja` storage. Host files outside mounts are not visible.
+Use the host wrapper for `ha status` and lifecycle commands.
+
+Upgrade/restart one node at a time, secondary first, explicitly limiting the
+external deployment playbook. It defaults to restarting changed inputs.
+The current image does not include the Redis Python client, so do not assume
+cache-backed failover recovery from the architectural examples below.
+Persistent files survive recreation; in-memory queues/statistics do not.
+See [upgrade and rollback](CONTAINER.md#upgrade-and-rollback) and
+[deployment acceptance](CONTAINER.md#deployment-acceptance-checks).
+
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │                      HA CLUSTER                                      │
