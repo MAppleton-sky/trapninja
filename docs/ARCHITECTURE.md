@@ -44,14 +44,22 @@ trap-processing pipeline or native HA arbitration.
 
 ## Overview
 
-TrapNinja is an SNMP trap forwarding system designed for telecommunications environments with a 99.999% availability objective. That figure is a target, not a measured or guaranteed service level. The system captures SNMP traps from multi-vendor network equipment and routes them to Network Operations Centers (NOCs) based on configured rules.
+TrapNinja is an SNMP trap forwarding system used in Sky's network fault-management
+architecture, with a 99.999% availability objective. That figure is a target,
+not a measured or guaranteed service level. It captures traps from multi-vendor
+network elements and forwards them to the Comarch Fault Management platform.
 
-**Primary Users:** Network Operations Teams (Voice NOC, Broadband NOC, Transmission NOC, Core Network Team)
+**Primary Users:** Sky network operations and fault-management platform operators
+
+**Current production destinations:** Six Comarch servers: two Prod, two Prod DR
+and two Stage. These are downstream destinations, not six TrapNinja nodes.
+Hostnames, addresses, ports and routing rules are supplied by deployment
+configuration; the diagrams do not prescribe those values.
 
 **Key Capabilities:**
 - High-throughput packet processing (throughput and burst figures are targets; see [Performance Targets](#performance-targets))
 - Primary/Secondary high-availability with a sub-3-second failover target
-- Service-based routing to specialized NOCs by IP or OID patterns
+- Configuration-driven filtering/routing to Comarch destinations by IP or OID patterns
 - Best-effort recovery of eligible cached traps during monitoring outages; cache and replay do not guarantee zero loss
 - SNMPv3 decryption and conversion to SNMPv2c
 - Prometheus-compatible metrics for comprehensive monitoring
@@ -62,20 +70,25 @@ TrapNinja is an SNMP trap forwarding system designed for telecommunications envi
 
 ### Problem Statement
 
-Telecommunications networks generate thousands of SNMP traps per second from diverse equipment including Cisco ASR/NCS routers and Nokia 7750SR/7950XRS systems. Traditional trap forwarding solutions lack the performance, resilience, and intelligent routing capabilities needed for modern carrier-grade operations. Specifically:
+Sky's network elements include Cisco ASR/NCS routers, Nokia 7750SR systems
+and Broadband Network Gateway (BNG) devices. BNG describes a network role,
+not an additional vendor/model assumption. Traps from these elements must reach
+Comarch reliably across the configured Prod, Prod DR and Stage destinations.
+Traditional trap forwarding solutions can lack the performance, resilience
+and routing capabilities needed for this environment. Specifically:
 
 1. **Performance bottlenecks** during network events like fiber cuts cause trap floods of 10,000-100,000+ traps that overwhelm traditional forwarders
 2. **Single points of failure** in trap forwarding paths result in missed alarms during critical network events
-3. **Lack of intelligent routing** forces all NOC teams to receive all traps, creating alert fatigue
+3. **Lack of controlled filtering/routing** sends unwanted or misrouted traps to the fault-management platform
 4. **Monitoring outages** cause permanent trap loss with no ability to backfill historical data
 5. **SNMPv3 encrypted traps** cannot be processed by legacy monitoring systems
 
 ### Business Context
 
-- **Primary Users:** Voice NOC, Broadband NOC, Transmission Team, Core Network Operations
+- **Primary Users:** Sky network operations and Comarch platform operators
 - **Use Cases:**
-  - Real-time forwarding of SNMP traps to multiple monitoring destinations
-  - Service-based routing of traps to specialized NOC teams
+  - Real-time forwarding to six Comarch servers: two Prod, two Prod DR and two Stage
+  - Configuration-driven filtering/routing for the fault-management feed
   - Blocking noisy or irrelevant trap sources at the forwarder level
   - Replaying cached traps during monitoring system outages
   - Decrypting SNMPv3 traps for legacy monitoring system compatibility
@@ -85,7 +98,8 @@ Telecommunications networks generate thousands of SNMP traps per second from div
   - **Latency:** Sub-millisecond forwarding latency is a target
   - **Scalability:** Horizontal scaling via additional HA pairs is a deployment goal
   - **Security:** SNMPv3 decryption and encrypted credential storage; cache retention is configurable
-- **Integration Points:** Network Elements (Cisco, Nokia, etc.), NOC Monitoring Systems, Prometheus/Grafana, Redis Cache
+- **Integration Points:** Sky network elements (including Cisco ASR/NCS, Nokia
+  7750SR and BNGs), Comarch Fault Management, Prometheus/Grafana and optional Redis
 
 ---
 
@@ -93,16 +107,20 @@ Telecommunications networks generate thousands of SNMP traps per second from div
 
 ```mermaid
 graph TD
-    subgraph Users ["👥 Operations Teams"]
-        VoiceNOC["🎧 Voice NOC<br/>Voice Network Team"]
-        BroadbandNOC["🌐 Broadband NOC<br/>Internet Services Team"]
-        TransNOC["📡 Transmission NOC<br/>Fiber/Transport Team"]
-        CoreNOC["🔧 Core NOC<br/>Core Network Team"]
+    subgraph Users ["👥 Sky Operations"]
+        Operations["Network Operations"]
+    end
+
+    subgraph Comarch ["Comarch Fault Management Platform"]
+        ComarchProd["Prod<br/>2 servers"]
+        ComarchDR["Prod DR<br/>2 servers"]
+        ComarchStage["Stage<br/>2 servers"]
     end
 
     subgraph NetworkElements ["🖧 Network Elements"]
         CiscoASR["📦 Cisco ASR/NCS<br/>Aggregation Routers"]
-        Nokia["📦 Nokia 7750SR/7950XRS<br/>Core Routers"]
+        Nokia["📦 Nokia 7750SR<br/>Network Routers"]
+        BNG["Broadband Network Gateways<br/>BNG devices"]
         OtherNE["📦 Other SNMP Devices<br/>Switches, Firewalls, etc."]
     end
 
@@ -119,20 +137,22 @@ graph TD
 
     CiscoASR -->|"UDP 162<br/>SNMP Traps"| Primary
     Nokia -->|"UDP 162<br/>SNMP Traps"| Primary
+    BNG -->|"UDP 162<br/>SNMP Traps"| Primary
     OtherNE -->|"UDP 162<br/>SNMP Traps"| Primary
 
     CiscoASR -.->|"UDP 162<br/>SNMP Traps"| Secondary
     Nokia -.->|"UDP 162<br/>SNMP Traps"| Secondary
+    BNG -.->|"UDP 162<br/>SNMP Traps"| Secondary
     OtherNE -.->|"UDP 162<br/>SNMP Traps"| Secondary
 
     Primary <-->|"TCP 60006<br/>TLS 1.3 by default; authenticated HA/config-sync messages"| Secondary
     Primary -->|"Redis Streams<br/>Trap Caching"| Redis
     Secondary -->|"Redis Streams<br/>Trap Caching"| Redis
 
-    Primary -->|"UDP 162<br/>Forwarded Traps"| VoiceNOC
-    Primary -->|"UDP 162<br/>Forwarded Traps"| BroadbandNOC
-    Primary -->|"UDP 162<br/>Forwarded Traps"| TransNOC
-    Primary -->|"UDP 162<br/>Forwarded Traps"| CoreNOC
+    Primary -->|"UDP<br/>Configured destinations"| ComarchProd
+    Primary -->|"UDP<br/>Configured destinations"| ComarchDR
+    Primary -->|"UDP<br/>Configured destinations"| ComarchStage
+    ComarchProd -->|"Alarm visibility"| Operations
 
     Primary -->|".prom textfile<br/>node_exporter"| Prometheus
     Secondary -->|".prom textfile<br/>node_exporter"| Prometheus
@@ -143,10 +163,10 @@ graph TD
     classDef trapninja fill:#e8f5e9,stroke:#2e7d32,stroke-width:3px
     classDef external fill:#f3e5f5,stroke:#7b1fa2,stroke-width:2px
 
-    class VoiceNOC,BroadbandNOC,TransNOC,CoreNOC user
-    class CiscoASR,Nokia,OtherNE network
+    class Operations user
+    class CiscoASR,Nokia,BNG,OtherNE network
     class Primary,Secondary trapninja
-    class Redis,Prometheus,Grafana external
+    class Redis,Prometheus,Grafana,ComarchProd,ComarchDR,ComarchStage external
 ```
 
 ---
@@ -268,7 +288,9 @@ TrapNinja is implemented as a Python 3.12 application with modular architecture 
 
 **Processing Layer:** A thread-safe queue defaults to 200,000 packets. The service starts up to 32 workers (twice the CPU count, capped at 32). The SNMP parser implements a fast path for SNMPv2c and a full parsing path for other packets. The forwarder uses a socket pool when raw sockets are available.
 
-**Filtering & Routing Layer:** Configuration-driven filtering blocks unwanted IPs and OIDs. The redirection engine routes traps to specialized destinations based on source IP or trap OID patterns, enabling service-based routing to different NOC teams.
+**Filtering & Routing Layer:** Configuration-driven filtering blocks unwanted
+IPs and OIDs. Redirection selects configured Comarch destination groups based
+on source IP or trap OID patterns.
 
 **High Availability Layer:** The HA Cluster manages PRIMARY/SECONDARY state with automatic failover. The state machine aims to keep exactly one node forwarding, but this is not an availability guarantee. Peer traffic uses TLS 1.3 by default; disabling TLS with `tls_enabled: false` leaves mandatory shared-secret HMAC authentication and replay protection enabled but makes the connection unencrypted. The shared secret must be at least 32 bytes. Config Sync synchronizes selected shared configuration files.
 
@@ -1150,7 +1172,7 @@ Each HA node has its own rootful Podman application container:
 
 ```mermaid
 flowchart LR
-    NE["Network elements"] -->|"UDP traps; host interfaces"| App
+    NE["Sky network elements<br/>Cisco ASR/NCS, Nokia 7750SR, BNGs"] -->|"UDP traps; host interfaces"| App
     subgraph Host["RHEL host"]
         Systemd["systemd + Quadlet"] -->|"owns lifecycle"| Podman["rootful Podman"]
         Podman --> App["TrapNinja OCI container<br/>Python daemon PID 1<br/>host networking; read-only root"]
@@ -1161,7 +1183,7 @@ flowchart LR
         Wrapper["Host CLI wrapper"] -->|"podman exec; container control socket"| App
         Exporter["Host node_exporter"] -->|"reads .prom files"| Data
     end
-    App -->|"UDP forwarding"| NMS["Monitoring destinations"]
+    App -->|"UDP forwarding"| Comarch["Comarch Fault Management<br/>2 Prod + 2 Prod DR + 2 Stage servers"]
     App <-->|"authenticated HA TCP"| Peer["Peer host's TrapNinja container"]
     Exporter -->|"scraped by"| Prom["Prometheus"]
 ```
@@ -1191,10 +1213,10 @@ graph TD
         NE["🖧 Network Elements<br/>SNMP Sources"]
     end
 
-    subgraph MonitoringTargets ["Monitoring Destinations"]
-        VoiceNOC["🎧 Voice NOC<br/>UDP 162"]
-        BroadbandNOC["🌐 Broadband NOC<br/>UDP 162"]
-        TransNOC["📡 Transmission NOC<br/>UDP 162"]
+    subgraph MonitoringTargets ["Comarch Fault Management Platform"]
+        ComarchProd["Prod<br/>2 servers"]
+        ComarchDR["Prod DR<br/>2 servers"]
+        ComarchStage["Stage<br/>2 servers"]
     end
 
     subgraph MonitoringStack ["Monitoring Stack"]
@@ -1210,9 +1232,9 @@ graph TD
     Primary --> PrimaryRedis
     Secondary --> SecondaryRedis
 
-    Primary -->|"Forwarded Traps"| VoiceNOC
-    Primary -->|"Forwarded Traps"| BroadbandNOC
-    Primary -->|"Forwarded Traps"| TransNOC
+    Primary -->|"Forwarded Traps"| ComarchProd
+    Primary -->|"Forwarded Traps"| ComarchDR
+    Primary -->|"Forwarded Traps"| ComarchStage
 
     Primary -->|".prom textfile<br/>node_exporter"| Prometheus
     Secondary -->|".prom textfile<br/>node_exporter"| Prometheus
@@ -1225,11 +1247,11 @@ graph TD
 
     class Primary,PrimaryRedis primary
     class Secondary,SecondaryRedis secondary
-    class VIP,NE,VoiceNOC,BroadbandNOC,TransNOC external
+    class VIP,NE,ComarchProd,ComarchDR,ComarchStage external
     class Prometheus,Grafana monitoring
 ```
 
-**Deployment Specifications:**
+**Illustrative TrapNinja HA Specifications:**
 
 | Component | Primary Server | Secondary Server |
 |-----------|---------------|------------------|
@@ -1238,6 +1260,19 @@ graph TD
 | HA Mode | primary | secondary |
 | Redis | Optional; absent from current image profile | Optional; absent from current image profile |
 | Cache Retention | 2-hour default only when cache is enabled | 2-hour default only when cache is enabled |
+
+**Sky Comarch destination estate:**
+
+| Environment | Downstream servers fed by production TrapNinja |
+|---|---|
+| Prod | 2 |
+| Prod DR | 2 |
+| Stage | 2 |
+| Total | 6 |
+
+Prod DR and Stage are configured downstream feeds, not destinations assumed to
+activate only after TrapNinja HA failover. Verify delivery to each configured
+server independently; a successful send to one does not validate the other five.
 
 ---
 

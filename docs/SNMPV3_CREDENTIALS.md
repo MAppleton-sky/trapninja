@@ -204,7 +204,7 @@ Examples:
 show snmp engineID
 ```
 
-**From Nokia 7750/7950:**
+**From Nokia 7750SR:**
 
 ```
 show system snmp engine-id
@@ -398,7 +398,7 @@ snmp-server user trap_user TRAPGROUP v3 auth sha MyAuthPassword123 priv aes 128 
 snmp-server host 10.234.83.133 traps version 3 priv trap_user
 ```
 
-### Nokia 7750SR/7950XRS
+### Nokia 7750SR
 
 ```bash
 # Nokia typically uses SHA256/AES256
@@ -451,7 +451,7 @@ If credentials exist for the trap's Engine ID:
 2. **On success**: The trap is converted to SNMPv2c and forwarded
 3. **On failure**: The trap is **DROPPED** (not forwarded as encrypted v3)
 
-This behavior prevents forwarding encrypted v3 traps that NOC systems cannot process. If you see traps being dropped, check:
+This behavior prevents forwarding encrypted v3 traps that the downstream fault-management platform cannot process. At Sky, verify the expected Comarch input format. If you see traps being dropped, check:
 
 - Authentication protocol matches device configuration
 - Privacy protocol matches device configuration

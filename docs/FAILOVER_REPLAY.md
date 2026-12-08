@@ -147,15 +147,17 @@ Last Forwarded Timestamps:
   Destination                       Age     Timestamp
   ------------------------------------------------------------
   default                       0.5 seconds     14:35:21
-  voice_noc                     0.8 seconds     14:35:21
+  comarch_prod                  0.8 seconds     14:35:21
 ```
 
 Or if gaps are detected:
 
+`comarch_prod` is an illustrative destination tag, not a production server name.
+
 ```
 Detected 2 gap(s):
 
-Gap: voice_noc
+Gap: comarch_prod
   Time range: 14:32:15 to 14:35:22
   Duration: 187.0 seconds
   Estimated traps: 4,532

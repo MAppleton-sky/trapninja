@@ -527,6 +527,10 @@ See [REPLAY.md](REPLAY.md) for complete documentation.
 
 Manage the Redis-based trap cache for backfill operations.
 
+`comarch_prod` in the examples is an illustrative destination tag; substitute
+the configured tag. Cache commands require a Redis-enabled image profile,
+not the current default container image.
+
 ```bash
 trapninja cache --help
 ```
@@ -541,14 +545,14 @@ trapninja cache status
 trapninja cache query --destination default --from "-2h" --to now
 
 # Query with limit
-trapninja cache query --destination voice_noc --from "14:30" --to "15:45" --limit 50
+trapninja cache query --destination comarch_prod --from "14:30" --to "15:45" --limit 50
 ```
 
 ### Replay
 
 ```bash
 # Replay cached traps to original destination
-trapninja cache replay --destination voice_noc --from "14:30" --to "15:45"
+trapninja cache replay --destination comarch_prod --from "14:30" --to "15:45"
 
 # Replay with rate limiting
 trapninja cache replay --destination default --from "-1h" --to now --rate-limit 1000

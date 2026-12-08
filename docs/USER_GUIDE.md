@@ -4,6 +4,11 @@
 
 A high-performance SNMP trap forwarder for telecommunications environments.
 
+At Sky, production TrapNinja feeds Comarch Fault Management: two Prod, two
+Prod DR and two Stage servers. Network-element sources include BNGs alongside
+Cisco ASR/NCS and Nokia 7750SR devices. Verify the configured destination
+addresses/ports and receiver-side delivery for all six servers.
+
 ---
 
 ## Command Syntax
@@ -181,7 +186,7 @@ Redirection allows you to route specific traps to different destinations based o
 
 - Sending security-related traps to a Security Operations Center (SOC)
 - Routing configuration change traps to a separate monitoring system
-- Directing vendor-specific traps to specialized NOC teams
+- Directing vendor-specific traps to configured Comarch destination groups
 
 ### How Redirection Works
 

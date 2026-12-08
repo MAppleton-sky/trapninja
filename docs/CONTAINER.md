@@ -501,6 +501,12 @@ than setting SELinux to permissive.
 
 ## Deployment acceptance checks
 
+The current Sky production feed targets Comarch Fault Management: two Prod,
+two Prod DR and two Stage servers. These are downstream destinations, not
+TrapNinja replicas. Include BNG-originated traps in source coverage alongside
+Cisco ASR/NCS and Nokia 7750SR. Verify each configured Comarch receiver's
+delivery and acceptance independently; do not treat DR/Stage as HA-only feeds.
+
 Run read-only checks first; failure injection, reboot and traffic tests require
 staging or an approved maintenance/HA-standby window.
 

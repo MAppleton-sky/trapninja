@@ -255,13 +255,18 @@ trapninja ha disable                     # Disable HA
 ```bash
 trapninja cache status                   # Show cache status
 trapninja cache help                     # Show cache help
-trapninja cache query --destination voice_noc --from "-2h" --to "-1h"
-trapninja cache replay --destination voice_noc --from "14:30" --to "15:45"
+trapninja cache query --destination comarch_prod --from "-2h" --to "-1h"
+trapninja cache replay --destination comarch_prod --from "14:30" --to "15:45"
 trapninja cache replay --destination default --from "-1h" --to now --dry-run
-trapninja cache clear --destination voice_noc
+trapninja cache clear --destination comarch_prod
 ```
 
+`comarch_prod` above is an illustrative configured destination tag, not an
+inventory/server name. These cache commands require an optional Redis-enabled
+image profile.
+
 ### `stats_commands.py`
+
 **Purpose**: Display granular statistics
 
 **Command handlers**: `handle_stats_summary()`, `handle_stats_top_ips()`,

@@ -33,7 +33,7 @@ Traps are cached during packet processing when caching is enabled:
 ```
 Normal Operation:
 ┌─────────────┐     ┌───────────────┐     ┌─────────────┐
-│   Network   │────▶│   TrapNinja   │────▶│   NOC/NMS   │
+│   Network   │────▶│   TrapNinja   │────▶│   Comarch   │
 │   Elements  │     │               │     │   Systems   │
 └─────────────┘     └───────┬───────┘     └─────────────┘
                             │
@@ -52,7 +52,7 @@ Replay Operation:
                             │
                             ▼
 ┌─────────────┐     ┌───────────────┐     ┌─────────────┐
-│   Replay    │────▶│   TrapNinja   │────▶│   NOC/NMS   │
+│   Replay    │────▶│   TrapNinja   │────▶│   Comarch   │
 │   Engine    │     │  (rate-limit) │     │   Systems   │
 └─────────────┘     └───────────────┘     └─────────────┘
 ```
@@ -139,6 +139,10 @@ Create `/etc/trapninja/cache_config.json`:
 
 ### View Cache Status
 
+Examples below use illustrative `comarch_prod` and `comarch_stage` destination
+tags, not production inventory names. Substitute configured tags when using
+an approved Redis-enabled profile; the current container profile has no cache.
+
 ```bash
 trapninja cache status
 ```
@@ -154,8 +158,8 @@ Status: Connected
 Destination          Entries       Oldest       Newest         Size
 ----------------------------------------------------------------------
 default               32,450     14:32:15     16:32:10      42.3 MB
-voice_noc             8,432     14:33:01     16:32:09      11.2 MB
-broadband_noc         4,348     14:35:22     16:32:11       5.8 MB
+comarch_prod          8,432     14:33:01     16:32:09      11.2 MB
+comarch_stage         4,348     14:35:22     16:32:11       5.8 MB
 ----------------------------------------------------------------------
 Total                45,230                                 59.3 MB
 ```
@@ -164,7 +168,7 @@ Total                45,230                                 59.3 MB
 
 ```bash
 # Query with time range
-trapninja cache query --destination voice_noc --from "14:30" --to "15:45"
+trapninja cache query --destination comarch_prod --from "14:30" --to "15:45"
 
 # Query with relative time
 trapninja cache query --destination default --from "-2h" --to "-1h"
@@ -172,7 +176,7 @@ trapninja cache query --destination default --from "-2h" --to "-1h"
 
 Output:
 ```
-Cache Query: voice_noc
+Cache Query: comarch_prod
 Time window: 2025-01-15 14:30:00 to 2025-01-15 15:45:00
 Entries found: 12,847
 
@@ -193,11 +197,11 @@ Timestamp                Source IP        OID
 
 ```bash
 # Dry run (preview without sending)
-trapninja cache replay --destination voice_noc \
+trapninja cache replay --destination comarch_prod \
     --from "14:30" --to "15:45" --dry-run
 
 # Actual replay with rate limiting
-trapninja cache replay --destination voice_noc \
+trapninja cache replay --destination comarch_prod \
     --from "14:30" --to "15:45" --rate-limit 1000
 
 # Replay all destinations
@@ -205,7 +209,7 @@ trapninja cache replay --destination all \
     --from "-2h" --to "-1h"
 
 # Replay with OID filter
-trapninja cache replay --destination voice_noc \
+trapninja cache replay --destination comarch_prod \
     --from "14:30" --to "15:45" \
     --oid-filter "1.3.6.1.4.1.9"
 
@@ -214,7 +218,7 @@ trapninja cache replay --destination default \
     --from "-1h" --to now --replay-to 10.1.1.100:162
 
 # Skip confirmation prompt (global option precedes the command category) (global option precedes the command category)
-trapninja --yes cache replay --destination voice_noc \
+trapninja --yes cache replay --destination comarch_prod \
     --from "14:30" --to "15:45"
 ```
 
@@ -222,7 +226,7 @@ trapninja --yes cache replay --destination voice_noc \
 
 ```bash
 # Clear specific destination
-trapninja cache clear --destination voice_noc
+trapninja cache clear --destination comarch_prod
 
 # Clear all cached entries
 trapninja cache clear
@@ -278,8 +282,8 @@ Traps are stored in separate Redis Streams per destination:
 
 ```
 trapninja:buffer:default        # Default destination traps
-trapninja:buffer:voice_noc      # Voice NOC redirected traps
-trapninja:buffer:broadband_noc  # Broadband NOC redirected traps
+trapninja:buffer:comarch_prod   # Illustrative Comarch Prod destination tag
+trapninja:buffer:comarch_stage  # Illustrative Comarch Stage destination tag
 ```
 
 This enables:

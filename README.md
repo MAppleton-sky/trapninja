@@ -4,11 +4,16 @@
 
 TrapNinja is an enterprise-grade SNMP trap forwarding system designed for telecommunications environments requiring 99.999% availability. It handles trap volumes from steady-state operations to burst scenarios of 100,000+ traps during network events.
 
+At Sky, TrapNinja forwards network-element traps to the **Comarch Fault
+Management platform**. The production feed targets **two Prod, two Prod DR and
+two Stage Comarch servers**. Sources include
+Cisco ASR/NCS routers, Nokia 7750SR systems and Broadband Network Gateways (BNGs).
+
 ## Features
 
 - **High-Performance Processing**: Designed for high-volume trap feeds; validate throughput on target hardware
 - **High Availability**: Primary/Secondary deployment with configurable heartbeat and failover timing
-- **Service-Based Routing**: Route traps to specialized NOCs by IP or OID
+- **Configuration-Based Routing**: Filter and route traps to Comarch destinations by IP or OID
 - **IP/OID Filtering**: Block unwanted traps at the forwarder level
 - **Trap Caching**: Optional Redis-based retention/replay; disabled in the current container profile
 - **SNMPv3 Support**: Decrypt SNMPv3 traps and forward as SNMPv2c
@@ -197,7 +202,7 @@ when enabled; see [docs/HA.md](docs/HA.md#authenticated-ha-channel).
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                    Network Elements                          │
-│         (Cisco ASR/NCS, Nokia 7750SR/7950XRS, etc.)         │
+│           Cisco ASR/NCS, Nokia 7750SR, BNG devices            │
 └─────────────────────┬───────────────────────────────────────┘
                       │ SNMP Traps (UDP 162)
                       ▼
@@ -218,10 +223,14 @@ when enabled; see [docs/HA.md](docs/HA.md#authenticated-ha-channel).
                       │
                       ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                    Destinations                              │
-│     Voice NOC    Broadband NOC    Transmission    Core      │
+│               Comarch Fault Management                       │
+│           2 Prod + 2 Prod DR + 2 Stage servers                 │
 └─────────────────────────────────────────────────────────────┘
 ```
+
+Destination addresses, ports and routing are deployment configuration; these
+six downstream servers are distinct from the TrapNinja HA nodes. Redis in the diagram is optional and
+disabled in the current container profile.
 
 ## Performance
 
