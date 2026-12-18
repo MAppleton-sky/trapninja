@@ -5,6 +5,19 @@
 > This is a design document, not a current CLI reference. In particular,
 > `trapninja config show --json --canonical` and prerequisites P1–P3 below
 > are proposed interfaces, not implemented TrapNinja features.
+>
+> **R1 implementation status:** The generator, single sink, probe and direct
+> self-check are available as a lab build; the R1 exit gate is not complete.
+> Use [the README](../README.md) for the actual CLI and deployment workflow.
+> The sections below specify targets, not proof that they have been met.
+> In particular, the current build has no automatic ramp-to-failure stop,
+> orchestrator, SUT counter collection, allocation-rate measurement or
+> runtime-parity qualification. Its spoof mode never falls back. For SUT
+> scenarios, `sink.qualified_ceiling_tps` is operator-supplied and is **not**
+> checked against a qualification artefact. The direct self-check validates
+> supplied classic pcaps but does not capture packets itself or qualify a
+> hardware ceiling. Manifest hashes detect mismatches but do not authenticate
+> evidence. Real two-host qualification remains a prerequisite for R1 exit.
 **Version:** 0.2
 **Last Updated:** August 2026
 **Companion to:** [HighLevel-TestRig.md](HighLevel-TestRig.md)
@@ -65,11 +78,11 @@ The design review is accepted in full. Structural changes below apply consistent
 3. **Sequence semantics fixed.** Generator maintains an explicit **successful-sequence ledger** per stream/epoch. Partial `sendmmsg()` completion causes retry of the exact unsent tail with the same sequence numbers; abandoned ranges are recorded, not silently skipped. Sink computes missing sequences against the ledger, not against `[1, max_seq]`.
 4. **Length-safe sink.** `recvmmsg()` returns per-message length, source, and flags; the sink processes only `memoryview(buf)[:msg_len]`. `MSG_TRUNC` messages are counted and rejected. Identity extraction validates magic **and** exact 128-bit run token **and** known `generator_id`/`stream_id` **and** identity-field length **and** sequence bounds **and** expected identity OID.
 5. **Clock model corrected.** Monotonic clocks are only used for local scheduling and local deltas. Cross-host timestamps use `CLOCK_TAI` (or disciplined `CLOCK_REALTIME`) with sync-source and offset recorded pre/post run. If clock uncertainty exceeds threshold, one-way latency is marked `INVALID` — not merely caveated.
-6. **Epoch + settlement protocol.** Wire identity now carries an `epoch_id`. Every phase (probe/warmup/dwell/burst/recovery/cooldown) has explicit boundaries. Delivery loss for an epoch is only evaluated after settlement (last-offered watermark received or timeout).
+6. **Epoch + settlement protocol.** Wire identity now carries an `epoch_id`. Every phase (probe/warmup/dwell/burst/recovery/cooldown) has explicit boundaries. Delivery loss is evaluated after all expected deliveries and input accounting settle, or after timeout with isolated evidence.
 7. **Duplicate semantics precise.** Six distinct counters replace the ambiguous "duplicates" field. A duplicate never compensates for a missing sequence. HA replay has a configurable duplicate acceptance criterion independent of loss criteria.
 8. **Sink scaling simplified.** R1 uses a **single listener process** with a documented qualified ceiling; scenarios above ceiling are refused. Multi-listener options (offline union, per-port partition, BPF dispatch) are ordered for later evaluation; MPMC ring is no longer the default.
 9. **Source-mode discipline.** Failed spoof probe never silently falls back. Fallback requires `allow_source_mode_fallback: true` in the scenario. Every run records requested vs effective source mode, source count, and probe evidence.
-10. **Traffic-target safety.** All targets (generator destination IP:port, spoofed source CIDR, sink listen addresses) are validated against inventory allowlist. Ramp-to-failure, malformed traffic, spoofing, rates > safe ceiling, and disruptive HA actions each require an independent scenario acknowledgement flag.
+10. **Traffic-target safety.** All targets (generator destination IP:port, individual spoofed source IPs, sink listen addresses) are validated against inventory allowlist. Ramp-to-failure, malformed traffic, spoofing, rates > safe ceiling, and disruptive HA actions each require an independent scenario acknowledgement flag.
 11. **Verdict states expanded.** `PASS | FAIL | INVALID | ABORTED` with structured reasons. Sink drops, generator underachievement, missing metrics, and clock invalidity produce `INVALID` — not a TrapNinja `FAIL`.
 12. **Units policy.** Every schema field name or description declares its unit. `loss_pct_max: 0.1` → `loss_fraction_max: 0.001`. Rates, sizes, durations, latency, slopes, RSS growth all follow the naming rule.
 13. **Rate control claims revised.** "Zero heap allocation" is a measured optimisation target, not a guarantee. Absolute monotonic deadlines replace additive sleeps. Reports include requested vs achieved offered rate; breaking-point uses achieved offered rate.
@@ -163,7 +176,7 @@ These terms are used throughout this LLD. Full definitions live in the [HLD Term
 | **Offered rate** | Traps per second the generator's `sendmmsg` accepted (kernel-accepted, ledger-recorded), not the configured target rate. Breaking-point analysis uses this. |
 | **Delivery obligation** | A unique `(run_token, generator_id, stream_id, epoch_id, seq, destination)` tuple that the frozen forwarding config says should be delivered. |
 | **Epoch** | A distinct measurement phase (probe, warmup, dwell step, burst, recovery, cooldown), carried as `epoch_id` on the wire. |
-| **Settlement barrier** | End-of-epoch wait for last-offered watermark to arrive at the sink (or timeout) before loss is evaluated. |
+| **Settlement barrier** | End-of-epoch wait for all expected deliveries and balanced input accounting, or timeout, before loss is evaluated. |
 | **Verdict** | `PASS \| FAIL \| INVALID \| ABORTED` with a `scope` of `sut`, `rig`, `environment`, or `evidence`. |
 | **Ledger** | The generator's per-stream, per-epoch record of exactly which sequences the kernel accepted and which were abandoned. Source of truth for what the sink should have received. |
 
@@ -468,13 +481,19 @@ Each phase carries its `epoch_id` in the wire identity of every packet it emits,
 
 At the end of every measurement epoch:
 
-1. Generator records the **last successfully offered sequence per stream** for that epoch (its ledger high-water mark).
-2. Generator transitions to the next epoch (either the next dwell step or `recovery`/`cooldown`).
-3. Orchestrator waits for either:
-   - The sink to report received `seq == high_water` (or higher) for every stream, for that epoch — **watermark met**.
-   - `settlement_timeout_s` to elapse — **settlement expired**.
-4. Orchestrator collects final SUT counter snapshots for the epoch window.
-5. `reporter` evaluates delivery-obligation loss for that epoch.
+1. Stop offering traffic and finish or abandon each pending batch under its
+   original epoch. Freeze the accepted ledgers and derive expected obligations.
+2. Keep the next measurement epoch paused. Wait until all expected deliveries
+   have arrived **and** input accounting balances, or until
+   `settlement_timeout_s` expires. Receipt of a high-water sequence alone is
+   insufficient because UDP can arrive out of order.
+3. Capture final SUT counter snapshots and evaluate the epoch. After a timeout,
+   missing deliveries and unexplained inputs may be evaluated only if the
+   counter interval is demonstrably isolated; otherwise mark the affected
+   evidence `INVALID`.
+4. Start the next measurement epoch only after establishing isolation from
+   previous traffic and snapshots. Do not attribute ambiguous cross-epoch
+   counter changes to TrapNinja.
 
 Queue-depth saturation and RSS runaway may **stop the ramp immediately**, but final delivery loss for the epoch is only decided after settlement. A dwell is never declared lossy merely because packets remain in-flight at wall-clock end of dwell.
 
@@ -486,10 +505,11 @@ Two related but distinct models. Both are computed by the reporter after settlem
 
 ### Model A: Input Accounting
 
-Per stream, per epoch, accounts for what happened to every offered input:
+Per run and epoch, accounts for what happened to every offered input. Global
+SUT counters cannot be apportioned to streams without independent evidence:
 
 ```
-G_offered            = ledger.successfully_offered_seq_count
+G_offered            = Σ ledger.successfully_offered_seq_count
 G_send_defer         = ledger.abandoned_seq_count + ledger.send_failed_seq_count
                       (rig-side; excluded from any TrapNinja judgment)
 
@@ -527,7 +547,7 @@ For every unique **delivery obligation** — the tuple
 | `delivered_exactly_once` | Sink observed exactly one arrival at this destination |
 | `delivered_multiple_times` | Sink observed ≥ 2 arrivals at this destination |
 | `destination_forward_failure` | TrapNinja recorded a per-destination forward failure covering this window (aggregate — assigned by temporal correlation only) |
-| `missing` | Expected but no arrival and no attributable failure |
+| `missing` | Expected but no arrival; aggregate forward-failure counters are reported separately and do not identify specific missing sequences |
 
 **Deriving the expected obligation set.** At scenario freeze time (before `warmup`), the orchestrator captures TrapNinja's forwarding, filter, redirection, and destinations configuration via `trapninja config show --json --canonical` and hashes it (`fwd_config_sha256` in the manifest). The obligation set is computed from:
 
@@ -535,6 +555,18 @@ For every unique **delivery obligation** — the tuple
 - The captured TrapNinja config (frozen — the orchestrator refuses to run if any config-changing action is scheduled inside a measurement epoch).
 
 For each `(src_ip, oid)` combination that will actually be emitted, and each destination in `destinations.json`, the model evaluates filters/redirections deterministically to yield `delivery_expected` or a `not_expected_*` classification.
+
+For current TrapNinja v2c behavior, an IP-blocked trap has no delivery
+obligation. An OID-blocked trap can still be forwarded to the configured
+blocked destination, which is an expected delivery. Exact IP redirection takes
+precedence over range redirection, then OID redirection. The R0 synthetic model
+uses explicit inputs for these rules; live canonical-config integration is
+not implemented and remains gated on P3.
+
+The R0 reconciler requires explicit forward-failure evidence for each expected
+destination. A missing or unrelated destination counter is not assumed to be
+zero. The future R2 collector must establish counter validity and epoch
+isolation before presenting its evidence to the verdict logic.
 
 ### Verdict inputs
 
@@ -586,7 +618,7 @@ Six counters replace the ambiguous v0.1 `duplicates` field. All are computed per
 |---|---|
 | `datagrams_received` | Every UDP datagram that passed identity validation |
 | `unique_delivery_obligations_satisfied` | Distinct `(seq, destination)` pairs for which at least one arrival was observed |
-| `duplicate_datagrams` | `datagrams_received - unique_delivery_obligations_satisfied` |
+| `duplicate_datagrams` | Repeat arrivals for expected obligations; unexpected-destination datagrams are tracked separately |
 | `sequences_delivered_exactly_once` | `seq` values with an arrival count of exactly 1 at the destination |
 | `sequences_delivered_multiple_times` | `seq` values with an arrival count of ≥ 2 |
 | `missing_sequences` | Expected obligations for which no arrival was observed |
@@ -600,6 +632,13 @@ Six counters replace the ambiguous v0.1 `duplicates` field. All are computed per
 ## Run Manifest
 
 Written by the orchestrator (or by `trapdojo generate` when standalone) at run start. Read by generator (templates + epochs), sink (identity validation + declared streams), and reporter (source of truth).
+
+Before R2 orchestration exists, a standalone two-host run must prepare the
+manifest before traffic starts. The operator manually copies the same manifest
+to the sink host, starts the sink, and only then starts the generator. Each
+component must check the run identity and scenario hash against that manifest;
+independently generated manifests must not be substituted for one another.
+This preparation and validation workflow is not implemented yet.
 
 **File:** `<report-dir>/<run-id>/manifest.json`
 
@@ -641,9 +680,9 @@ Written by the orchestrator (or by `trapdojo generate` when standalone) at run s
     "sources": {
       "requested_mode": "spoof",
       "effective_mode": "spoof",           // filled at probe end
-      "pool_ip_count_requested": 5000,
-      "pool_ip_count_effective": 5000,
-      "pool_cidr": "10.234.100.0/20",
+      "pool_ip_count_requested": 2,
+      "pool_ip_count_effective": 2,
+      "pool_ips": ["10.234.100.1", "10.234.100.2"],
       "allow_source_mode_fallback": false,
       "probe": { "packets_sent": 100, "packets_observed_at_sink": 100 }
     }
@@ -761,7 +800,7 @@ class DeadlinePacer:
 - No cumulative drift: deadline is advanced by *exactly* what was granted, regardless of scheduling lateness.
 - The worker records `pacing_lateness_ns = now_ns - self._next_deadline_ns` per second so late scheduling is visible in reports (not a silent inaccuracy).
 
-**Claim discipline.** "Zero heap allocation on the hot path" is a **measured target**, not a guarantee. R0 selfcheck includes a `tracemalloc`-based allocation-rate measurement over 30 seconds of steady-state generation; the report includes the value. Batch slicing (`batch_buf[:granted]`) and other apparent allocations must be verified as no-op views or eliminated.
+**Claim discipline.** "Zero heap allocation on the hot path" is a **measured target**, not a guarantee. R1 selfcheck includes a `tracemalloc`-based allocation-rate measurement over 30 seconds of steady-state generation; the report includes the value. Batch slicing (`batch_buf[:granted]`) and other apparent allocations must be verified as no-op views or eliminated.
 
 ### 4. sendmmsg binding (`generator/mmsg.py`)
 
@@ -777,88 +816,42 @@ class DeadlinePacer:
 
 ```python
 class SuccessfulSequenceLedger:
-    def __init__(self, stream_id: int, epoch_id: int) -> None: ...
+    def __init__(self, stream_id: int, scope: EpochScope) -> None: ...
     def record_accepted(self, seq_low: int, seq_high: int) -> None: ...   # inclusive
     def record_abandoned(self, seq_low: int, seq_high: int, reason: str) -> None: ...
     def high_water(self) -> int: ...                                       # last accepted seq
     def flush(self, out: TextIO) -> None: ...                              # append to jsonl
+    def finalize(self) -> None: ...                                        # seal before reconciliation
 ```
 
-Backed by two sorted interval-of-integers lists (`accepted`, `abandoned`) with amortised O(log n) inserts. Adjacent ranges are merged. Memory is bounded by the number of gap events, not the trap volume.
+The scope binds the ledger to its run token and epoch. Input and delivery
+reconciliation require finalized ledgers and compare their exact ranges before
+issuing a verdict. Accepted and abandoned ranges are stored as sorted
+intervals; adjacent ranges merge and memory is bounded by gap events rather
+than trap volume. List insertions can require linear movement.
 
 ### 6. Worker send loop (`generator/worker.py`)
 
-Corrected to handle partial `sendmmsg` completion without falsifying the ledger:
+R1 must use the R0 `SendAccounting` primitive for batch reservation, accepted
+ranges, retry exhaustion, and epoch transitions. The worker retains the actual
+unsent packet slots corresponding to the primitive's pending tail:
 
-```python
-def run(cfg: WorkerCfg, cmd_pipe, ctr_pipe) -> None:
-    templates = cfg.templates
-    pacer     = DeadlinePacer(cfg.initial_rate_tps)
-    seq_next  = 1
-    epoch_id  = 0
-    ledger    = SuccessfulSequenceLedger(cfg.stream_id, epoch_id)
-    slots     = _preallocate_slots(cfg.batch_size)             # bytearrays + iov/mmsghdr
-    pending: Optional[PendingBatch] = None                     # unsent tail from prior call
-    counters  = WorkerCounters()
-
-    while True:
-        rate_tps, new_epoch = _drain_cmd_pipe(cmd_pipe)
-        if rate_tps is not None:
-            pacer.set_rate_tps(rate_tps)
-        if new_epoch is not None and new_epoch != epoch_id:
-            ledger.flush(cfg.ledger_path)
-            epoch_id = new_epoch
-            seq_next = 1
-            ledger = SuccessfulSequenceLedger(cfg.stream_id, epoch_id)
-
-        if pending is not None:
-            sent = _send_pending(pending, cfg.raw_fd)
-            _account_partial(pending, sent, ledger, counters)
-            pending = _remainder_or_none(pending, sent, cfg.abandon_after_retries)
-            continue                                            # do not allocate new seqs while tail remains
-
-        granted = pacer.budget_now(cfg.batch_size)
-        if granted == 0:
-            _sleep_until_deadline(pacer)                        # bounded, absolute
-            continue
-
-        first_seq = seq_next
-        for i in range(granted):
-            tmpl = _next_template(templates, i)
-            _patch_identity(slots[i], tmpl, epoch_id, seq_next, _send_ts_or_min(cfg))
-            seq_next += 1
-
-        sent = send_batch(cfg.raw_fd, slots, granted)
-        if sent == granted:
-            ledger.record_accepted(first_seq, first_seq + granted - 1)
-            counters.sent_count += sent
-        else:
-            # Preferred approach: retain tail with same sequence numbers
-            if sent > 0:
-                ledger.record_accepted(first_seq, first_seq + sent - 1)
-                counters.sent_count += sent
-            pending = PendingBatch(
-                slots       = slots,
-                first_seq   = first_seq + sent,
-                remaining   = granted - sent,
-                retry_count = 0,
-                errno       = _last_errno(),
-            )
-            counters.send_defer_count += pending.remaining
-
-        _maybe_flush(counters, ledger, ctr_pipe)
-
-        if cfg.profile_finished():
-            break
-
-    ledger.flush(cfg.ledger_path)
-    _final_flush(counters, ctr_pipe)
-```
+1. Reserve a batch and patch its original epoch and sequence numbers into the
+   packet slots. After each send attempt, record only the accepted prefix.
+2. Retry any unsent tail with its original identity. `max_retries` counts
+   retries **after** the initial send attempt; at the limit the remaining
+   range is recorded as abandoned, with the observed reason when available.
+3. If an epoch change is requested while a tail is pending, queue the request.
+   Do not reserve a new batch or change ledger until the tail has been sent or
+   abandoned. Flush the returned old ledger before offering new-epoch traffic.
+4. On profile completion, settle the tail before finalising the ledger.
+   Explicit cancellation may abandon the tail with a recorded reason; errors
+   and ledger-flush failures must not silently advance the run.
 
 **Guarantees:**
 
 - Sequence numbers `first_seq + sent` … `first_seq + granted - 1` are held on the retry tail and are only accepted (recorded in the ledger) when the kernel actually accepts them. They are never marked "sent" prematurely, so the sink cannot see a false gap.
-- Abandonment after `cfg.abandon_after_retries` records the exact `(low, high, reason=ENOBUFS)` range in the ledger's abandoned interval set. These are counted as **rig-side send failures**, isolated from any TrapNinja judgment.
+- Abandonment at the retry limit records the exact range and known failure reason in the ledger's abandoned interval set. These are **rig-side send failures**, isolated from any TrapNinja judgment.
 - Epoch changes flush the ledger and restart `seq_next = 1`. Sequences within one `(stream_id, epoch_id)` are always monotonic and start at 1.
 
 ### 7. Accounting outputs (`generator/accounting.py`)
@@ -869,7 +862,7 @@ Per worker, per epoch, flushed at 1 Hz and at epoch boundary:
 
 ```jsonc
 {
-  "epoch_id": 2, "t_epoch_s": 15,
+  "run_token_hex": "9c8a...ffee", "epoch_id": 2, "t_epoch_s": 15,
   "accepted_ranges": [[1, 30000], [30015, 45000]],
   "abandoned_ranges": [[30001, 30014, "ENOBUFS"]],
   "first_accepted_seq": 1, "last_accepted_seq": 45000,
@@ -995,7 +988,9 @@ LOAD_SCENARIO → VALIDATE_SCHEMA → VALIDATE_SAFETY → PROBE_HOSTS
 
 Every transition emits a timeline event to `<run-dir>/timeline.jsonl`.
 
-- `SETTLEMENT_BARRIER`: waits for sink's per-stream watermark to match generator's per-stream `high_water` for the just-ended epoch, or `settlement_timeout_s`.
+- `SETTLEMENT_BARRIER`: stops new measurement traffic and waits for every
+  expected delivery and balanced input accounting, or `settlement_timeout_s`.
+  The next epoch remains paused until counter isolation is established.
 - On any hard failure in `START_*`, `PROBE_HOSTS`, or `CAPTURE_*`, the run enters `TEARDOWN` and reports `ABORTED` — not `FAIL`.
 
 ### 2. Collector (`orchestrator/collector.py`)
@@ -1041,7 +1036,7 @@ Ramp control: monotonically increasing queue depth AND depth > 0.5 × declared q
 
 ### `reporting/reconcile_input.py`
 
-Consumes: `manifest.json`, `generator/**/ledger.jsonl`, `sut_<host>.jsonl`, `timeline.jsonl`. Emits per stream per epoch:
+Consumes: `manifest.json`, `generator/**/ledger.jsonl`, `sut_<host>.jsonl`, `timeline.jsonl`. Emits aggregate input accounting per run and epoch:
 
 - `G_offered = Σ accepted_seq_count`
 - Per input stage: `Σ Δ counter` restricted to the epoch's tai time window, with counter-uncertainty rules applied (see [SUT Counter Uncertainty Handling](#sut-counter-uncertainty-handling)). Any invalidated interval propagates `epoch_verdict = INVALID`.
@@ -1200,8 +1195,7 @@ Ramp scenarios can produce a per-epoch verdict without producing a whole-run `FA
     "sources": {
       "requested_mode": "spoof",
       "allow_source_mode_fallback": false,
-      "pool_ip_count": 5000,
-      "pool_cidr": "10.234.100.0/20"
+      "pool_ips": ["10.234.100.1", "10.234.100.2"]
     },
     "oid_mix_ref": "oid-mixes/fibre-cut.json",
     "version_mix": { "v1": 0, "v2c": 100, "v3": 0 },
@@ -1472,7 +1466,7 @@ The comparison reporter (R5) refuses to compare two runs whose `runtime.type`, `
 
 ### Container-vs-bare-metal parity experiment
 
-R0/R1 selfcheck adds a mandatory parity measurement on lab hardware:
+R1 selfcheck adds a mandatory parity measurement on lab hardware:
 
 1. Run `trapdojo selfcheck --loopback --duration_s 300 --workers 8` on bare-metal.
 2. Run the same selfcheck under the container image on the same host, same flags.
@@ -1560,7 +1554,7 @@ The reporter cross-checks that each class's expected counter incremented by appr
 | IP total-length | Computed correctly per packet in raw-socket path. |
 | IP ID | Random-per-packet in raw-socket path (never zero). |
 | IP header checksum | Computed correctly per packet; not offloaded because raw socket bypasses tx offload for the IP header. |
-| UDP checksum | Computed correctly per packet (pseudo-header depends on source IP for spoofed sources). Verified in R0 selfcheck via pcap. |
+| UDP checksum | Computed correctly per packet (pseudo-header depends on source IP for spoofed sources). Verified in R1 selfcheck via pcap. |
 | Source port | Random per stream, stable within a stream, to keep RSS/hash behaviour predictable. |
 | Destination port | Scenario `target_port`. |
 | NIC offloads | Selfcheck detects (`ethtool -k`) and records: `tx-checksum-*`, `tso`, `gso`, `gro`, `rx-checksum`. Any offload that could rewrite headers on raw egress produces a manifest warning. |
@@ -1582,7 +1576,7 @@ R2 selfcheck extends this by taking a pcap at SUT ingress and cross-checking arr
 
 ### Modes
 
-- **`spoof`** — raw socket with `IP_HDRINCL`, generator writes IP header, source IP chosen from `pool_cidr` deterministically per `(stream_id, seq)` for reproducibility.
+- **`spoof`** — raw socket with `IP_HDRINCL`, generator writes IP header, source IP chosen from the explicit `pool_ips` list deterministically in sequence order. Every requested IP must also appear in the approved lab inventory. Inventory membership is not proof of firewall permission; confirm network approval and probe the path.
 - **`alias`** — N `ip addr add` aliases on the generator NIC; worker binds one AF_INET UDP socket per alias and round-robins.
 - **`localhost`** — for selfcheck only; single source.
 
@@ -1607,7 +1601,7 @@ Comparison reports (`--compare`) refuse to compare two runs whose `effective_mod
 Before `START_GENERATOR`, the orchestrator validates:
 
 1. `generator.target_ip:generator.target_port` matches `trap_vip:trap_port` (or `address_ip:trap_port`) of a host in inventory whose `tags` intersect `safety.lab_allowlist`.
-2. `generator.sources.pool_cidr` is entirely contained in a CIDR block declared for the lab in inventory (`inventory.labs.<name>.source_cidrs`). Freeform CIDRs outside any declared lab block are refused.
+2. Every address in `generator.sources.pool_ips` is explicitly listed in `inventory.labs.<name>.source_ips`. CIDR expansion and addresses absent from that list are refused.
 3. Every `sink.listeners[i].bind_ip` resolves to `sink-01`'s address (as declared in inventory).
 4. `scenario.acknowledgements` covers every capability the scenario intends to use (ramp-to-failure, malformed, spoofing, rate above ceiling, disruptive actions). Missing acknowledgement → refuse.
 5. `scenario.safety.safe_rate_ceiling_tps` is present. Any epoch above ceiling requires `acknowledgements.rate_above_safe_ceiling_tps` set to the exact ceiling override.
@@ -1771,7 +1765,8 @@ Any mismatch is rendered as an "INCOMPATIBLE ENVIRONMENTS" banner in the compari
 - Reconciliation: for any generator ledger and any sink observation, the invariant
 
   ```
-  obligations_total == satisfied + missing + not_expected + duplicates_beyond_first
+  expected_obligations == satisfied + missing
+  expected_datagrams == satisfied + duplicates_beyond_first
   ```
 
   holds; a duplicate never reduces `missing`.
@@ -1812,10 +1807,14 @@ Deliverables:
 - Final wire format (this document's v2) with byte-exact spec.
 - `core/ledger.py`, `core/obligation.py`, `core/wire.py`, `core/template.py` (v2c encoder).
 - `reporting/reconcile_input.py`, `reporting/reconcile_delivery.py`, `reporting/confidence.py`.
-- Synthetic reconciliation tests (all unit tests listed above under [Testing Strategy](#testing-strategy)).
+- Synthetic protocol, accounting, partial-send, epoch-boundary and verdict tests.
+  Tests for generator/sink, orchestration, real counter collection and later
+  scenarios belong to the phases that implement those components.
 - Partial-send and epoch-boundary tests.
 
-Exit criterion: every synthetic edge case produces an unambiguous correct verdict.
+Exit criterion: R0's synthetic protocol, accounting, partial-send, epoch and
+settlement cases produce unambiguous correct results. This does not claim
+completion of R1/R2 components or their tests.
 
 ### R1 — v2c Generator and Single-Process Sink
 
@@ -1860,8 +1859,10 @@ Exit criterion: `ramp-to-failure` produces a defensible, reproducible breaking p
 
 Only genuinely unresolved decisions remain. Four items previously in this list (identity OID, TrapNinja metrics prerequisites, canonical-config CLI, `chronyd`-based clock discipline) were resolved by product review on 2026-08-11 and are now normative in the sections above.
 
-1. **`hypothesis` in offline dependency bundle.** Property-based tests are strongly desired for interval math (ledger vs received-set vs obligation-set) and reconciliation invariants. Decide inclusion in `dev/scripts/download-packages.sh` before R0 test bring-up. Concrete example tests are drafted in the R0 test plan to inform the decision.
-2. **v3 contract (R5).** Full USM/engine/salt/authentication policy — deferred but tracked. See [SNMP Version Handling](#snmp-version-handling) for the required contract content.
+1. **v3 contract (R5).** Full USM/engine/salt/authentication policy — deferred but tracked. See [SNMP Version Handling](#snmp-version-handling) for the required contract content.
+
+`hypothesis` is included in the offline test dependency bundle; it is not a
+production runtime dependency.
 
 ### Resolved (2026-08-11)
 
@@ -1874,4 +1875,4 @@ Only genuinely unresolved decisions remain. Four items previously in this list (
 
 ---
 
-*Next step: decide on Q1 (`hypothesis` bundle), then produce the R0 implementation prompt for `core/` + `reporting/reconcile_*` + the synthetic-test harness.*
+*Next step: complete the remaining R0 synthetic evidence and phase-gate tests.*

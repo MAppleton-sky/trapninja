@@ -1,7 +1,8 @@
 # TrapDojo — Overview
 
-> **Design only:** TrapDojo has no implementation yet. Capabilities and workflows
-> below are proposed, not currently available tools. See the
+> **R1 lab build:** The generator, sink and direct self-check are runnable, but
+> the rig has not passed the two-host qualification gate and cannot yet produce
+> TrapNinja verdicts. The later workflows below remain planned. See the
 > [prerequisites](../README.md#trapninja-prerequisites) for TrapNinja interfaces
 > that still need implementation.
 
@@ -139,11 +140,13 @@ TrapDojo is being built in staged phases. Each phase produces a working slice.
 | **R0** | Wire format and accounting engine, verified with synthetic tests | Prove the maths is right before we build the moving parts. |
 | **R1** | Generator + sink + self-check | Prove the rig can generate and receive traffic accurately in a closed loop. |
 | **R2** | Orchestrator + reporter, run against real TrapNinja | Produce the first defensible breaking-point report for TrapNinja. |
-| **R3** | Bursts, spoofed sources, malformed traffic, multi-destination routing | Cover the full realistic test matrix. |
+| **R3** | Bursts, estate-scale spoofed sources, malformed traffic, multi-destination routing | Cover the full realistic test matrix. |
 | **R4** | Failover and Redis outage scenarios | Test the highest-risk claims (5-nines availability, sub-3-second failover). |
 | **R5** | SNMPv3 encryption support and cross-version comparison reports | Test the encrypted-traffic path and enable regression comparisons across TrapNinja releases. |
 
 Time estimates for each phase are tracked in the programme plan, not this document — this document intentionally does not go stale when the plan slips.
+R1's planned spoofing uses explicitly approved source IPs; large-scale source
+simulation remains an R3 goal.
 
 ---
 

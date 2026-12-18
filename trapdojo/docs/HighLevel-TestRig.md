@@ -144,7 +144,7 @@ Every generated trap carries a wire identity of `(wire_version, run_token, gener
 
 A run's books balance only when both of two related models balance:
 
-### Model A — Input accounting (per stream, per epoch)
+### Model A — Input accounting (aggregate per run and epoch)
 
 ```
 G_offered  =  I_kernel_lost  +  I_queue_lost  +  I_parse_rejected
@@ -152,28 +152,32 @@ G_offered  =  I_kernel_lost  +  I_queue_lost  +  I_parse_rejected
            +  I_unexplained
 ```
 
-Accounts for what happened to every input that TrapNinja could observe. Uses generator ledger (`G_offered`) and TrapNinja aggregate counters. `I_unexplained` is a first-class result.
+Uses the sum of accepted sequences across the epoch's generator ledgers and
+TrapNinja aggregate counters. Per-stream stage attribution is only valid when
+the evidence supports it. `I_unexplained` is a first-class result.
 
 ### Model B — Delivery-obligation accounting (per obligation)
 
 For every unique tuple `(run_token, generator_id, stream_id, epoch_id, seq, destination)`, derived from the **frozen** TrapNinja forwarding/filter/redirection config:
 
 ```
-obligations = delivered_exactly_once     +  delivered_multiple_times
-            + missing                    +  not_expected_filtered
-            + not_expected_redirected_away
-            + destination_forward_failure  (aggregate, temporally correlated)
-            + unexplained
+expected_obligations = delivered_exactly_once + delivered_multiple_times + missing
 ```
 
-Accounts for what actually reached each destination that was supposed to receive it.
+Filtered and redirected-away candidates are reported separately. Aggregate
+destination-forward failures are correlated evidence; they do not prove which
+missing obligation failed and are never subtracted from `missing`.
 
 ### Rules
 
 - Global SUT counters can support **aggregate** attribution across an epoch. They cannot bind a specific sequence to a specific stage.
 - A duplicate never compensates for a missing sequence. Six precise duplicate/missing counters replace the ambiguous "duplicates" of v0.1 (defined in the [LLD](LowLevel-TestRig.md#duplicate-semantics)).
 - Every attributed loss row carries a **confidence** level: `proven`, `aggregate_accounted`, `temporally_correlated`, or `unexplained`. Temporal correlation is never rendered as per-sequence attribution.
-- Both models are evaluated **per epoch, after settlement** — a dwell is never declared lossy merely because packets remain queued at wall-clock end of dwell.
+- Both models are evaluated **per epoch, after settlement**. Pause traffic between
+  measurement epochs and isolate their global counter intervals. Settle early
+  only once all expected deliveries arrive and input accounting balances;
+  otherwise wait until the settlement timeout. If isolation cannot be
+  established, the affected evidence is `INVALID`, not a SUT failure.
 
 An `unexplained` value in either model is worse than an attributed value at the same threshold — it means an invisible drop path exists, which violates the "no silent trap loss" pillar and must be chased down before production sign-off.
 
@@ -189,9 +193,9 @@ An `unexplained` value in either model is worse than an attributed value at the 
 | Rate profiles | `constant`, `ramp`, `burst`, `replay`, all carrying an explicit `epoch_id` on the wire at every phase boundary |
 | Packet efficiency | Traps are **pre-encoded byte templates** built once at startup (v2c only in R1). The hot loop patches only the mutable identity fields (`epoch_id`, `seq`, optional `send_ts`) at a fixed offset. Zero-allocation on the hot path is a measured optimisation target, not a guarantee |
 | Batched send | `sendmmsg(2)` via `ctypes`; fallback to `sendto` loop is recorded in the manifest, not silent |
-| Partial-send correctness | On partial `sendmmsg()` acceptance, the worker **retains the unsent tail with the same sequence numbers** and retries. Only kernel-accepted sequences enter the ledger. Ranges abandoned after `abandon_after_retries` are recorded as rig-side send failures, not blamed on TrapNinja |
+| Partial-send correctness | On partial `sendmmsg()` acceptance, the worker **retains the unsent tail with the same sequence numbers** and retries. On an epoch change, the old tail settles or is abandoned at the retry limit before transition; only accepted sequences enter its ledger. Abandoned ranges are rig-side send failures, not blamed on TrapNinja |
 | Successful-sequence ledger | Per-worker, per-stream, per-epoch record of exactly which sequences the kernel accepted and which were abandoned. This ledger — not `[1, max_seq]` — is the source of truth for what the sink should have received |
-| Multi-source simulation | Raw socket with `IP_HDRINCL` and spoofed source IPs from a scenario-declared pool. **Fallback is opt-in only:** if the probe fails and `allow_source_mode_fallback: false`, the run aborts with `ABORTED` and no silent switch. When fallback is allowed, effective mode and source count are recorded prominently |
+| Multi-source simulation | Raw socket with `IP_HDRINCL` and spoofed source IPs from an explicit scenario-declared list, each checked against the approved lab inventory. Firewall approval is verified separately. **Fallback is opt-in only:** if the probe fails and `allow_source_mode_fallback: false`, the run aborts with `ABORTED` and no silent switch. When fallback is allowed, effective mode and source count are recorded prominently |
 | Trap realism | Configurable OID pools (weighted mix, e.g. linkDown-heavy to simulate a fibre cut), varbind payload size distribution, SNMP version mix (v2c in R1; v1 R3; v3 blocked until R5), and malformed traffic with declared classes and expected TrapNinja counter reactions |
 | Multi-process scaling | Coordinator forks N send workers, each owning one `stream_id` under a per-host `generator_id`. Sequence spaces never overlap between workers, epochs, or hosts |
 | Accounting | Each worker records ledger updates and achieved-rate statistics (requested vs achieved, pacing lateness p99, batch-size histogram, CPU utilisation, socket errors) per second and per epoch |
@@ -237,7 +241,8 @@ trapdojo sink --scenario scenarios/ramp-to-failure-ebpf.json \
 2. **SUT metric collection.** Polls TrapNinja during the run via, in preference order: the node-exporter `.prom` files (scraped over SSH or a shared path), or `trapninja metrics show --json` over SSH. Collects: received/forwarded/blocked/failure counters, queue depth, pipeline timing percentiles, socket/eBPF drop counters, RSS/FD telemetry, HA state.
 3. **SUT action injection.** For failure scenarios, executes controlled actions over SSH: `trapninja ha force-failover`, `systemctl stop trapninja` on PRIMARY, `systemctl stop redis`, `nft` rule insertion to black-hole the peer (split-brain), etc. All actions and their timestamps land in the run timeline.
 4. **Failure detection.** During ramp scenarios, evaluates the failure criteria (next section) at each dwell step and stops the ramp at first sustained breach — the breaking point is a first-class output, not something read off a graph afterwards.
-5. **Reconciliation & reporting.** After drain, runs the loss-accounting equation per stream and destination, and emits:
+5. **Reconciliation & reporting.** After drain, reconciles input counters per
+   run and epoch and delivery obligations per stream and destination, and emits:
    - `report.json` — machine-readable, for regression comparison between TrapNinja versions
    - `report.md` — human-readable summary: breaking point, loss attribution table, latency percentiles vs offered rate, resource curves, timeline of injected events, and a PASS/FAIL verdict against the scenario's stated criteria
 
@@ -350,9 +355,9 @@ P1–P3 are TrapDojo's normative TrapNinja prerequisites. Full purpose and failu
 
 ## Technology Constraints & Generator Performance Strategy
 
-- **Python 3.9, RHEL 8/9, air-gapped** — same constraints as TrapNinja. Dependencies bundled via the existing `download-packages.sh` / `install-packages.sh` pattern.
+- **Python 3.12+, RHEL 8/9, air-gapped** — same runtime floor as TrapNinja. Test dependencies are bundled separately from the runtime.
 - **Stdlib-first.** The hot paths (generator send loop, sink receive loop) are stdlib + `ctypes` (`sendmmsg`/`recvmmsg`). Hand-rolled BER encoder for v2c templates avoids the pysnmp import cost and gives byte-exact control. Templates are constructed offline at startup, never on the hot path.
-- **Throughput budget.** Per-process targets to validate in R0/R1 selfcheck: ≥30k tps send per worker with `sendmmsg`, linear scaling to 4–8 workers → 100k+ tps aggregate from one generator host. Single sink-listener qualified ceiling ≥ 120k tps. Multi-generator-host coordination is additive (already partitioned by `generator_id` and `stream_id`).
+- **Throughput budget.** Per-process targets to validate in R1 selfcheck: ≥30k tps send per worker with `sendmmsg`, linear scaling to 4–8 workers → 100k+ tps aggregate from one generator host. Single sink-listener qualified ceiling ≥ 120k tps. Multi-generator-host coordination is additive (already partitioned by `generator_id` and `stream_id`).
 - **Raw network qualification.** MTU, fragmentation policy, IP/UDP checksum, IP ID, port selection, and NIC offload interactions are documented and validated via generator-egress pcap in selfcheck. See the [LLD Raw-Network Qualification section](LowLevel-TestRig.md#raw-network-qualification).
 - **Escape hatch.** If Python cannot reach the required rate on lab hardware, the template-based design degrades gracefully to pcap generation + `tcpreplay` for raw-rate scenarios; sequence numbers are pre-baked into the pcap and the ledger is derived from the same template stream. This is a documented fallback, not the primary path — it sacrifices dynamic rate profiles.
 
@@ -366,13 +371,13 @@ P1–P3 are TrapDojo's normative TrapNinja prerequisites. Full purpose and failu
 - **Future hardening (recommended, not blocking).** When lab practice allows, move to a dedicated `trapdojo` SSH account with a `command="…"` restricted key that enforces the whitelist at the SSH layer too. This gives defence-in-depth: a bug in TrapDojo that tries to run an unlisted command would be refused at the SSH layer as well as in the injector.
 - **Security posture in the air-gap:** the OCI image runs with Docker/podman **default seccomp and AppArmor profiles**; TrapDojo's syscalls (`socket`, `sendmmsg`, `recvmmsg`, `sched_setaffinity`, ordinary file I/O) are all in the default allow list with `CAP_NET_RAW` granted. Selfcheck confirms this on the target runtime; narrow relaxation is documented per-host if ever needed.
 - **Runtime axis in the reproducibility manifest.** `environment.<host>.runtime` records the runtime type, engine version, image digest, capability set, seccomp/apparmor profile, cpuset, and bind mounts. `--compare` refuses to compare across runtime types (same discipline as source-mode and NIC differences).
-- **Container-vs-bare-metal parity is measured, not assumed.** R0/R1 selfcheck runs the same loopback baseline in the container and bare-metal on the same host; the delta on achieved offered rate, pacing lateness p99, sink received rate, and RSS growth is recorded. ≤ 1% delta → one qualified ceiling. > 1% delta → two ceilings (per runtime).
+- **Container-vs-bare-metal parity is measured, not assumed.** R1 selfcheck runs the same loopback baseline in the container and bare-metal on the same host; the delta on achieved offered rate, pacing lateness p99, sink received rate, and RSS growth is recorded. ≤ 1% delta → one qualified ceiling. > 1% delta → two ceilings (per runtime).
 
 ### Safety interlocks (extended in v0.2 to cover traffic targets)
 
 High-rate or malformed UDP generation is potentially disruptive; safety controls cover traffic targets as well as SSH actions.
 
-- **Inventory-derived targets.** `generator.target_ip:target_port`, `sources.pool_cidr`, and every `sink.listeners[i].bind_ip` must resolve to inventory entries whose tags intersect the scenario's `safety.lab_allowlist`. Freeform IPs that do not resolve to inventory are refused.
+- **Inventory-derived targets.** `generator.target_ip:target_port`, every address in `sources.pool_ips`, and every `sink.listeners[i].bind_ip` must resolve to inventory entries whose tags intersect the scenario's `safety.lab_allowlist`. Freeform IPs that do not resolve to inventory are refused.
 - **Per-capability acknowledgements.** Scenario must explicitly acknowledge every disruptive capability it uses. Missing acknowledgement → refuse to start:
   - `ramp_to_failure` (may cause SUT saturation)
   - `malformed_traffic` (may trigger slow paths)
@@ -434,12 +439,12 @@ TrapNinja prerequisites (must land before the phase named):
 
 ## Risks & Open Questions
 
-Product review on 2026-08-11 closed four v0.2 items. What remains is one genuine open decision plus one deferred contract; everything else on this list is a known operational risk with a defined mitigation.
+Product review on 2026-08-11 closed four v0.2 items. The offline test bundle
+now includes `hypothesis`; the v3 contract remains deferred.
 
 ### Genuine open decisions
 
-1. **`hypothesis` in the offline dependency bundle.** Property-based tests are strongly desired for interval math (ledger vs received vs obligation set) and reconciliation invariants. Decide inclusion in `download-packages.sh` before R0 test bring-up. Concrete example tests exist to inform the decision.
-2. **SNMPv3 contract (R5).** Per-packet USM encryption cost, engine boots/time behaviour, salt/IV policy, credential lifecycle, and how the identity survives TrapNinja's v3→v2c conversion are all unresolved. Deferred until R5; no v3 code before contract sign-off.
+1. **SNMPv3 contract (R5).** Per-packet USM encryption cost, engine boots/time behaviour, salt/IV policy, credential lifecycle, and how the identity survives TrapNinja's v3→v2c conversion are all unresolved. Deferred until R5; no v3 code before contract sign-off.
 
 ### Known operational risks with defined mitigations
 
@@ -457,4 +462,4 @@ Product review on 2026-08-11 closed four v0.2 items. What remains is one genuine
 
 ---
 
-*Next step: decide on `hypothesis` bundle inclusion, then produce the R0 detailed design / implementation prompt for `core/` + reconciliation + the synthetic-test harness.*
+*Next step: complete the R0 synthetic evidence and phase-gate tests.*

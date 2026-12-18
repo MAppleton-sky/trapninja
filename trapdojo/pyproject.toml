@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trapdojo"
+dynamic = ["version"]
+description = "Accounting and protocol core for the TrapNinja load test rig"
+requires-python = ">=3.12"
+
+[project.scripts]
+trapdojo = "trapdojo.__main__:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.pytest.ini_options]
+testpaths = ["dev/tests"]
+pythonpath = ["src"]

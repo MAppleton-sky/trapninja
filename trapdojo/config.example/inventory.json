@@ -1,0 +1,24 @@
+{
+  "inventory": {
+    "hosts": {
+      "gen-01": {
+        "address_ip": "192.0.2.10",
+        "tags": ["isolated-lab"]
+      },
+      "sink-01": {
+        "address_ip": "192.0.2.20",
+        "tags": ["isolated-lab"]
+      },
+      "sut-01": {
+        "address_ip": "192.0.2.30",
+        "trap_port": 162,
+        "tags": ["isolated-lab"]
+      }
+    },
+    "labs": {
+      "isolated-lab": {
+        "source_ips": ["192.0.2.101", "192.0.2.102"]
+      }
+    }
+  }
+}
