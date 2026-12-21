@@ -12,6 +12,7 @@ Start here depending on your audience:
 
 | Reader | Start with | Approx read time |
 |---|---|---|
+| Operators setting up and running the current R1 build | [docs/USING-TRAPDOJO.md](docs/USING-TRAPDOJO.md) | 10 minutes |
 | Anyone new to TrapDojo — NOC ops leads, PMs, sponsors, security reviewers, auditors | [docs/Overview-TestRig.md](docs/Overview-TestRig.md) | 10 minutes |
 | Engineering / architecture reviewers | [docs/HighLevel-TestRig.md](docs/HighLevel-TestRig.md) | 30 minutes |
 | Developers implementing the rig | [docs/LowLevel-TestRig.md](docs/LowLevel-TestRig.md) | 60 minutes |
@@ -27,7 +28,7 @@ orchestrator, TrapNinja counter collection and SUT verdicts remain R2 work.
 
 ```
 trapdojo/
-├── docs/                  # Overview, HLD, LLD (design phase artefacts)
+├── docs/                  # Operator guide, overview and design documents
 ├── src/                   # R0+ Python source (packages per the LLD)
 ├── dev/
 │   ├── tests/             # R0+ unit + integration tests

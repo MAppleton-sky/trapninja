@@ -1,0 +1,20 @@
+{
+  "inventory": {
+    "hosts": {
+      "dojo-01": {
+        "address_ip": "192.0.2.20",
+        "tags": ["isolated-lab"]
+      },
+      "trapninja-01": {
+        "address_ip": "192.0.2.30",
+        "trap_port": 162,
+        "tags": ["isolated-lab"]
+      }
+    },
+    "labs": {
+      "isolated-lab": {
+        "source_ips": []
+      }
+    }
+  }
+}
