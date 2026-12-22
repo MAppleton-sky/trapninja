@@ -67,6 +67,12 @@ The pipeline-built image can be used instead of the local image:
 `registry.cloud.sky/network_oss/trapdojo:stage`. For an air-gapped lab, transfer
 the image using the site's approved process.
 
+For an Ansible-managed lab host, the separate automation repository provides a
+[prepare-only TrapDojo deployment](https://github.com/sky-uk/gnoa-network-assurance-automation-ansible/blob/main/playbooks/trapdojo/README.md).
+It installs a `trapdojo` wrapper but does not start a run or configure
+TrapNinja. Its README explains how to use the wrapper instead of the direct
+Podman commands below.
+
 The container runs as UID `1001`. Ensure configuration files are readable and
 the mounted run directory is writable by that UID. On SELinux-enforcing hosts,
 set appropriate volume access labels and policies for the specific directories.
