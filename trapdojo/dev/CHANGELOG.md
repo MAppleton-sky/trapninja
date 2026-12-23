@@ -1,5 +1,15 @@
 # TrapDojo changelog
 
+## 0.1.0a7 - Operator workflow
+
+- Add an interactive assistant for validated, private lab configuration files.
+- Add an explicitly confirmed same-host run command with sink readiness,
+  mandatory spoof probe, bounded settlement and preserved evidence.
+- Add a run-bound sequence observation summary for direct and SUT runs; it does
+  not infer routing obligations, establish loss attribution or issue SUT verdicts.
+- Keep separate-host operation manually coordinated. R1 remains unqualified and
+  neither workflow collects TrapNinja metrics or automatically stops a ramp.
+
 ## 0.1.0a6 - R1 lab build
 
 - Add run-bound manifests, inventory and rate validation, constant and scheduled

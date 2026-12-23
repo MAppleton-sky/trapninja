@@ -29,10 +29,13 @@ def reconcile_direct(
     manifest: dict[str, Any], config: RunConfig, generator_path: Path, sink_path: Path, *,
     probe: bool = False,
     generator_pcap: Path | None = None, sink_pcap: Path | None = None,
+    observations_only: bool = False,
 ) -> dict[str, Any]:
     """Compare exact accepted sequences with observations, without a SUT verdict."""
-    if not probe and config.kind != "selfcheck":
+    if not probe and config.kind != "selfcheck" and not observations_only:
         raise ValueError("direct reconciliation is only valid for a direct-to-sink selfcheck")
+    if observations_only and (probe or generator_pcap is not None or sink_pcap is not None):
+        raise ValueError("observation summaries do not accept probe or pcap inputs")
     if (generator_pcap is None) != (sink_pcap is None):
         raise ValueError("supply both generator and sink pcaps")
     if probe and generator_pcap is not None:
@@ -150,10 +153,18 @@ def reconcile_direct(
             summary = tracker.reconcile(ledger, generator_id=1)
             excess_missing = (summary["missing_sequences"] * 100 > ledger.accepted_count() * 5
                               if probe else summary["missing_sequences"] != 0)
-            if (excess_missing or summary["duplicate_datagrams"] or summary["unexpected_datagrams"]):
+            if (not observations_only and
+                    (excess_missing or summary["duplicate_datagrams"] or summary["unexpected_datagrams"])):
                 reasons.append(f"worker {stream} epoch {epoch.epoch_id} has delivery discrepancies")
-            epoch_summaries.append({"stream_id": stream, "epoch_id": epoch.epoch_id,
-                                    "accepted": ledger.accepted_count(), **summary})
+            epoch_summaries.append({
+                "stream_id": stream, "epoch_id": epoch.epoch_id,
+                "status": item.get("status"), "requested_rate_tps": requested,
+                "achieved_offered_rate_tps": achieved,
+                "p99_within_1ms": item.get("p99_within_1ms"),
+                "accepted": ledger.accepted_count(),
+                "abandoned": sum(high - low + 1 for low, high, _ in ledger.abandoned),
+                **summary,
+            })
     captures = None
     if generator_pcap is not None and sink_pcap is not None:
         if set(ledgers) != expected_keys:
@@ -161,6 +172,23 @@ def reconcile_direct(
         captures = {
             "generator": validate_pcap(generator_pcap, token, config, ledgers, manifest["source_ports"]),
             "sink": validate_pcap(sink_pcap, token, config, ledgers, manifest["source_ports"]),
+        }
+    if observations_only:
+        for item in epoch_summaries:
+            item["accepted_sequences_not_seen_at_sink"] = item.pop("missing_sequences")
+            item["accepted_ranges_not_seen_at_sink"] = item.pop("missing_ranges")
+            item["accepted_sequences_seen_at_sink"] = item.pop("unique_delivery_obligations_satisfied")
+        return {
+            "kind": "run_observations", "run_id": manifest["run_id"],
+            "evidence_status": "INVALID" if reasons else "VALID",
+            "reasons": reasons, "streams": epoch_summaries,
+            "socket_drops": sink.get("socket_drops"), "rejected": rejected,
+            "drop_evidence_error": sink.get("drop_evidence_error"),
+            "qualification": "NOT_QUALIFIED",
+            "limitation": (
+                "Observed sequences do not establish expected routing, filtering, "
+                "TrapNinja loss attribution or a SUT verdict."
+            ),
         }
     return {
         "kind": "source_probe" if probe else "direct_rig_evidence", "run_id": manifest["run_id"],

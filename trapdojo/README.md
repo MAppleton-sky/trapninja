@@ -23,8 +23,9 @@ target design. This README documents the currently implemented commands.
 ## Directory layout
 
 The layout mirrors what will exist in the standalone TrapDojo repo when the split happens.
-The R0 core, R1 runtime and a development OCI image are implemented. The
-orchestrator, TrapNinja counter collection and SUT verdicts remain R2 work.
+The R0 core, R1 runtime and a development OCI image are implemented. A local
+operator workflow coordinates the same-host sender and sink; remote
+orchestration, TrapNinja counter collection and SUT verdicts remain R2 work.
 
 ```
 trapdojo/

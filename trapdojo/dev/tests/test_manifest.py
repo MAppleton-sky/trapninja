@@ -162,6 +162,101 @@ def test_probe_spans_every_approved_source(inputs):
     assert probe_epoch(config).duration_s == 2
 
 
+def test_sut_observations_distinguish_missing_from_duplicate_packets(inputs, tmp_path):
+    """Equal totals do not conceal an unobserved sequence and duplicate."""
+    scenario, _, spath, ipath, write = inputs
+    scenario["kind"] = "sut"
+    scenario["hosts"]["sut_primary"] = "sut"
+    scenario["generator"]["target_ip"] = "192.0.2.1"
+    scenario["generator"]["target_port"] = 162
+    scenario["sink"]["qualified_ceiling_tps"] = 100
+    write()
+    config, _, _ = load_config(spath, ipath)
+    manifest = prepare_manifest(spath, ipath, "observations")
+    common = {key: manifest[key] for key in ("run_id", "run_token_hex", "scenario_sha256",
+                                              "inventory_sha256")}
+    common["manifest_sha256"] = manifest_digest(manifest)
+    header = {"type": "header", "schema": 1, **common, "phase": "run",
+              "source_mode": "udp", "source_count": 1}
+    ledger = {"type": "ledger", "run_token_hex": manifest["run_token_hex"],
+              "generator_id": 1, "stream_id": 0, "epoch_id": 1, "status": "COMPLETED",
+              "accepted_ranges": [[1, 100]], "abandoned_ranges": [], "requested_rate_tps": 100,
+              "elapsed_ns": 1_000_000_000, "achieved_offered_rate_tps": 100,
+              "p99_within_1ms": True, "source_port": manifest["source_ports"][0]}
+    sent = tmp_path / "generator.jsonl"
+    sent.write_text("\n".join(map(json.dumps, [header, ledger, {"type": "end", "status": "COMPLETED"}])))
+    tracker = {"run_token_hex": manifest["run_token_hex"], "generator_id": 1, "stream_id": 0,
+               "epoch_id": 1, "received_ranges": [[1, 99]], "repeats": [[1, 1]],
+               "datagrams_received": 100}
+    sink = {"type": "sink", "schema": 1, **common, "phase": "run", "status": "COMPLETED",
+            "evidence_validity": "VALID", "socket_drops": 0, "drop_evidence_error": None,
+            "rejected": {}, "trackers": [tracker]}
+    received = tmp_path / "sink.json"
+    received.write_text(json.dumps(sink))
+    report = reconcile_direct(manifest, config, sent, received, observations_only=True)
+    assert report["evidence_status"] == "VALID"
+    assert "verdict" not in report and report["qualification"] == "NOT_QUALIFIED"
+    assert report["streams"][0]["accepted_sequences_not_seen_at_sink"] == 1
+    assert report["streams"][0]["duplicate_datagrams"] == 1
+    sink["socket_drops"] = 1
+    received.write_text(json.dumps(sink))
+    assert reconcile_direct(manifest, config, sent, received, observations_only=True)["evidence_status"] == "INVALID"
+    sink["manifest_sha256"] = "invalid"
+    received.write_text(json.dumps(sink))
+    with pytest.raises(ValueError, match="complete manifest"):
+        reconcile_direct(manifest, config, sent, received, observations_only=True)
+
+
+def test_local_workflow_never_starts_main_run_after_failed_probe(inputs, tmp_path, monkeypatch):
+    """A failed spoof probe prevents all full-rate traffic."""
+    from trapdojo import workflow
+
+    scenario, _, spath, ipath, write = inputs
+    scenario["generator"]["sources"] = {"requested_mode": "spoof", "pool_ips": ["192.0.2.10"]}
+    scenario["acknowledgements"]["spoofing_enabled"] = True
+    write()
+    phases = []
+
+    def phase(_common, _config, directory, *, probe):
+        phases.append(probe)
+        return directory / "sent", directory / "received"
+
+    monkeypatch.setattr(workflow, "_phase", phase)
+    monkeypatch.setattr(workflow, "reconcile_direct",
+                        lambda *args, **kwargs: {"verdict": "INVALID", "reasons": ["probe loss"]})
+    with pytest.raises(ValueError, match="source probe failed"):
+        workflow.run_local(spath, ipath, "failed-probe", tmp_path / "run")
+    assert phases == [True]
+
+
+def test_local_workflow_rejects_separate_hosts_without_starting_traffic(inputs, tmp_path, monkeypatch):
+    """The local workflow cannot accidentally run a remote sink locally."""
+    from trapdojo import workflow
+
+    scenario, inventory, spath, ipath, write = inputs
+    inventory["inventory"]["hosts"]["sink"]["address_ip"] = "127.0.0.2"
+    scenario["generator"]["target_ip"] = "127.0.0.2"
+    scenario["sink"]["listeners"][0]["bind_ip"] = "127.0.0.2"
+    write()
+    monkeypatch.setattr(workflow, "_phase", lambda *args, **kwargs: pytest.fail("traffic started"))
+    with pytest.raises(ValueError, match="identical generator and sink"):
+        workflow.run_local(spath, ipath, "remote", tmp_path / "run")
+
+
+def test_local_workflow_requires_explicit_traffic_confirmation(inputs, tmp_path):
+    """The CLI does not create evidence or send traffic without confirmation."""
+    _, _, spath, ipath, _ = inputs
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2] / "src"))
+    output = tmp_path / "run"
+    result = subprocess.run(
+        [sys.executable, "-m", "trapdojo", "run", "--scenario", str(spath),
+         "--inventory", str(ipath), "--run-id", "unconfirmed", "--output-dir", str(output)],
+        env=env, capture_output=True, text=True, timeout=5,
+    )
+    assert result.returncode == 2 and "--confirm" in result.stderr
+    assert not output.exists()
+
+
 def test_pcap_validator_checks_wire_checksums_and_exact_ledgers(inputs, tmp_path):
     _, _, spath, ipath, _ = inputs
     config, _, _ = load_config(spath, ipath)

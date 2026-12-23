@@ -29,10 +29,11 @@ through the lab firewalls in both directions. The example uses documentation
 addresses and a placeholder community string; replace them with approved lab
 values before use.
 
-TrapDojo uses one image but **two container instances**: one runs `sink` and one
-runs `generate`. On Linux, `--network=host` lets both containers use the host's
-network interfaces. The example uses ordinary UDP source mode, so it does not
-need `NET_RAW`.
+For manual operation, TrapDojo uses one image but **two container instances**:
+one runs `sink` and one runs `generate`. The same-host `run` command instead
+starts both roles inside one container. On Linux, `--network=host` gives the
+roles access to the host's network interfaces. The example uses ordinary UDP
+source mode, so it does not need `NET_RAW`.
 
 ## Requirements and safety
 
@@ -76,6 +77,74 @@ Podman commands below.
 The container runs as UID `1001`. Ensure configuration files are readable and
 the mounted run directory is writable by that UID. On SELinux-enforcing hosts,
 set appropriate volume access labels and policies for the specific directories.
+
+## Guided setup and same-host run
+
+The Ansible-installed `trapdojo` wrapper can create new configuration files
+interactively. Use a terminal on the TrapDojo server:
+
+```sh
+sudo trapdojo configure \
+  --scenario /config/scenario.json --inventory /config/inventory.json
+```
+
+The assistant asks for the generator, sink and TrapNinja addresses, ports,
+rate and duration, lab approval and an operator-declared sink ceiling. That
+ceiling is **not** verified or qualified by TrapDojo. It reads the SNMPv2c
+community without echo and creates new files with mode `0600`; it will not
+overwrite existing files. For spoof mode, it separately asks for approved and
+requested source IP lists and explicit network approval. It validates the
+files but does not send traffic or configure TrapNinja.
+
+When generator and sink use the **same host IP**, start an approved test with
+one explicit command. This creates a new run directory and manifest, waits for
+sink readiness, performs the mandatory spoof probe when needed, and then runs
+the test. It waits for the sink to finish and prints an observation summary:
+
+```sh
+sudo env TRAPDOJO_NET_RAW=1 TRAPDOJO_NET_BIND_SERVICE=1 trapdojo run \
+  --scenario /config/scenario.json --inventory /config/inventory.json \
+  --run-id lab-004 --output-dir /runs/lab-004 --confirm
+```
+
+Omit `TRAPDOJO_NET_RAW=1` for UDP source mode and omit
+`TRAPDOJO_NET_BIND_SERVICE=1` when the sink uses an unprivileged port. The
+environment variables grant only the indicated capabilities; spoof mode still
+requires an approved source list and a passing probe. `--confirm` explicitly
+authorises traffic. The output directory must not already exist. Interrupted
+or failed runs retain their evidence; choose a fresh run ID and directory for
+the next attempt.
+
+The wrapper and application image must both be updated to a version that
+supports these commands. On separate generator and sink hosts, use the manual
+steps below and securely transfer the same manifest and probe evidence as
+described in the [two-host direct self-check](../README.md#two-host-direct-r1-self-check).
+There is no automatic remote-control service or file transfer.
+
+### Summarise an existing run
+
+After both roles finish, use the matching manifest and evidence files:
+
+```sh
+sudo trapdojo summary \
+  --scenario /config/scenario.json --inventory /config/inventory.json \
+  --manifest /runs/lab-003/manifest.json \
+  --generator-evidence /runs/lab-003/generator.json \
+  --sink-evidence /runs/lab-003/sink.json
+```
+
+The summary checks run identity, reports requested and achieved send rates,
+accepted and abandoned sequences, observations, duplicates, socket drops and
+rejections. `accepted_sequences_not_seen_at_sink` is an observation, **not**
+proof of TrapNinja loss: filtering, routing and other destinations have not
+been established. `evidence_status: VALID` is not a SUT pass; results remain
+`NOT_QUALIFIED`. A missing, mismatched or invalid evidence file fails the
+command rather than producing a success-shaped report.
+
+## Manual setup and separate role commands
+
+The commands in the remainder of this guide remain available when you need
+manual control, including deployments on separate hosts.
 
 ## 2. Prepare the example configuration
 
