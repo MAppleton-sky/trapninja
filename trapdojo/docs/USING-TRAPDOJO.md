@@ -65,6 +65,20 @@ sudo trapdojo --help
 sudo trapdojo run --help
 ```
 
+For an interactive shortcut to the workflows below, run:
+
+```sh
+sudo trapdojo menu
+```
+
+The menu performs **one action per invocation**. Choose an action and enter
+the run ID, such as `lab-004`; it supplies the standard `/config` and `/runs`
+paths. It asks for the configured source mode and explicit permission before
+granting `NET_RAW` or `NET_BIND_SERVICE`, and requires `RUN` confirmation
+before sending traffic. Check that the source mode you enter matches the
+scenario. The existing commands remain available for scripting or custom
+paths. Deploy the updated Ansible wrapper before using the menu.
+
 The following guided and separate-host instructions use this wrapper and
 rootful Podman. Paths beginning `/config` and `/runs` are **container paths**:
 they refer to `/etc/trapdojo` and `/var/lib/trapdojo/runs` on the host.
@@ -95,6 +109,12 @@ set appropriate volume access labels and policies for the specific directories.
 
 These steps use the installed wrapper. The sender and sink have the same
 TrapDojo host IP; TrapNinja runs on a separate server.
+
+With `sudo trapdojo menu`, choose **9** to create configuration if needed,
+then choose **1** to run a test. To revisit its results, choose **2** and
+select the same-host evidence layout. For older manual runs, option **2** also
+allows you to enter the existing evidence filenames. The longer equivalent
+commands are shown below.
 
 ### 1. Create or check the configuration
 
@@ -182,6 +202,17 @@ storage and transfer; the manifest's hashes detect mismatches but do not
 authenticate the files. Set permissions so the container user can read them;
 for example, copies owned by `root:root` can use mode `0640`. Apply the same
 protection to any referenced OID-mix files.
+
+The menu can shorten each step: choose **3** on the generator to create a
+directory and manifest, and **4** on the sink to create its directory. After
+securely copying the manifest, choose **5** on the sink and **6** on the
+generator for a spoof probe. Copy the completed sink probe evidence to the
+generator, then choose **7** on the sink and **8** on the generator for the
+full run. For UDP mode, skip the probe. Finally copy the completed sink
+evidence to the generator, choose **2**, and select the separate-host layout.
+The menu does not transfer files or start the other host's process; run it
+again for each action. Options **3** and **4** require a new directory, so
+use a fresh run ID. The equivalent commands and required ordering follow.
 
 The example below uses an approved **spoof** scenario and a sink on port 162.
 Run each command on the named host. For UDP mode, skip the probe and omit
